@@ -12,7 +12,8 @@ import { Downloader } from "../downloader/Downloader";
 import { create } from "zustand";
 import path from "path-browserify";
 import { SongFilters, SongFilterType } from "../../types/SongFilters";
-import { asIfJustPlayed, selectNextSong, ShuffleCandidate } from "../../tools/shuffle";
+import { asIfJustPlayed, selectNextSong } from "../../tools/shuffle";
+import { isShuffleEligible as isEligibleForShuffle, shufflePool, ShuffleSource } from "../../tools/offlineShuffle";
 import { Lookahead } from "../../tools/lookahead";
 import { prefetcher } from "../prefetch/Prefetcher";
 import { loadPrefetchSetting, savePrefetchSetting, usePrefetchSetting } from "../prefetch/prefetchSetting";
@@ -25,6 +26,7 @@ import {
 import { AppState, Platform } from "react-native";
 import { createSerialLock } from "../../tools/serialLock";
 import { auditionStartSeconds, AuditionStart } from "../../tools/auditionSession";
+import { withPlayNextFirst } from "../../tools/playNext";
 import { playerSetupOptions } from "../../tools/playerSetup";
 import { isBackground, waitForDuration, watchForeground } from "../../tools/foregroundWatch";
 import { SongDetails } from "../db/types";
@@ -32,6 +34,9 @@ import { ListenRecorder } from "../listens/listenRecorder";
 import { openListenIfPlaying, recoverListensAfterRestart, ResumeListenInput } from "../listens/resumeListen";
 import { listenContext, listenPlatform } from "../../tools/listens";
 import { desktopShell } from "../desktopShell";
+import { deviceIdOrNull } from "../device";
+import { isServerUnreachable, useServerReachability } from "../connectivity/serverReachability";
+import { log } from "../../tools/log";
 
 let queue: string[] = [];
 let db: GenericDb;
@@ -216,6 +221,14 @@ export const usePlaybackIssue = create<PlaybackIssueState>((set) => ({
     setIssue: (issue) => set({ issue }),
 }));
 
+// Losing or regaining the server changes which songs the shuffle may pick (offlineShufflePool), so what's lined up is
+// checked again: a streamed pick that won't load offline gives way to a downloaded one.
+useServerReachability.subscribe(({ reachability }, previous) => {
+    if ((reachability === "unreachable") !== (previous.reachability === "unreachable")) {
+        scheduleLookaheadRefresh();
+    }
+});
+
 // Moving off a song that couldn't play isn't a skip: its listen ends as stopped (ListenRecorder.end).
 usePlaybackIssue.subscribe(({ issue }) => {
     if (issue?.songId != undefined) {
@@ -260,7 +273,7 @@ export async function setup(activeDb: GenericDb) {
         if (currentlyPlayingSong != undefined) {
             useActiveSong.getState().setSongId(currentlyPlayingSong.songId);
             void lineUpAfterRestart(playerReady, currentlyPlayingSong.songId)
-                .catch(e => console.warn("[lookahead] could not line up after a restart", e));
+                .catch(e => log.warn("lookahead", "could not line up after a restart", e));
         }
     } finally {
         // A listen still open in the database was cut short by the last JS context dying. Android can keep the player
@@ -270,7 +283,7 @@ export async function setup(activeDb: GenericDb) {
         // on (ShuffullApp#147). The close waits for the player, since it needs to know what is playing. It runs even if
         // the player or the lines above failed: until it has, a transition to Playing opens no listen.
         void playerReady
-            .catch(e => console.warn("[player] could not set up the player", e))
+            .catch(e => log.warn("player", "could not set up the player", e))
             .then(() => transportLock.run(recoverListensForRestart));
     }
 }
@@ -501,14 +514,14 @@ async function handlePlaybackFailure(raw: unknown) {
 
     if (userPaused) {
         // Recorded, not acted on. The user has stopped playback; retrying now would override that.
-        console.warn(`[player] ${kind} playback failure on song ${songId} while paused - leaving it paused.`);
+        log.warn("player", `${kind} playback failure on song ${songId} while paused - leaving it paused.`);
         return;
     }
 
     const recovery = decidePlaybackRecovery({ kind, attempt: trackRetryAttempts });
 
-    console.warn(
-        `[player] ${kind} playback failure on song ${songId} ` +
+    log.warn("player",
+        `${kind} playback failure on song ${songId} ` +
         `(code=${error.code ?? "none"}, source=${activeSourceIsLocal ? "local" : "stream"}, ` +
         `probe=${probedStatus ?? "none"}, ` +
         `attempt=${trackRetryAttempts}) -> ${recovery.action}: ${error.message ?? "no message"}`);
@@ -525,13 +538,13 @@ async function handlePlaybackFailure(raw: unknown) {
         // The timer gives up; the recovery does not. stalledSongId stays set, so the network coming back
         // resumes THIS song - which is the whole point of never having skipped it.
         stalledSongId = recovery.resumeOnReconnect ? songId : undefined;
-        console.warn("[player] still unreachable - waiting for the connection to come back before retrying.");
+        log.warn("player", "still unreachable - waiting for the connection to come back before retrying.");
         usePlaybackIssue.getState().setIssue({ kind: "offline", songId });
         return;
     }
 
     // Stopped on this song, never skipped past it: play retries it, next moves on, both the user's call.
-    console.warn("[player] song can't be played - stopped on it until the user retries or skips.");
+    log.warn("player", "song can't be played - stopped on it until the user retries or skips.");
     stalledSongId = recovery.resumeOnReconnect ? songId : undefined;
     usePlaybackIssue.getState().setIssue({ kind: "unplayable", songId });
 }
@@ -610,7 +623,7 @@ async function retryCurrentTrack() {
 
         await TrackPlayer.play();
     } catch (error) {
-        console.warn("[player] could not restart the stalled track:", error);
+        log.warn("player", "could not restart the stalled track:", error);
     }
 }
 
@@ -630,7 +643,7 @@ function subscribeToNetworkRecovery() {
             return;
         }
 
-        console.info(`[player] connection is back - resuming song ${stalledSongId}.`);
+        log.info("player", `connection is back - resuming song ${stalledSongId}.`);
         cancelScheduledRetry();
         // A fresh budget: the reason the old one ran out has demonstrably changed.
         trackRetryAttempts = 0;
@@ -934,6 +947,28 @@ export async function addToQueue(songId: string) {
     }
 }
 
+/**
+ * Puts songs the user asked to hear next (ShuffullApp#108) at the front of the queue, in order, leaving the rest of it
+ * as it was. skip() takes the queue before forward history and any shuffle pick, so they play next in any scope, a genre
+ * jam included, whatever its filters. Idempotent: play-next calls it after every sync, since a new scope clears the
+ * queue. The caller has checked the songs are in the library.
+ */
+export function queueNext(songIds: readonly string[]) {
+    const next = withPlayNextFirst(queue, songIds, useActiveSong.getState().songId);
+    if (next !== queue) {
+        queue = [...next];
+        scheduleLookaheadRefresh();
+    }
+}
+
+/** Takes a play-next song back out of the queue: the user no longer wants it next. */
+export function unqueue(songId: string) {
+    if (queue.includes(songId)) {
+        queue = queue.filter(id => id !== songId);
+        scheduleLookaheadRefresh();
+    }
+}
+
 export async function generateUrl(song: Song, offline: boolean) {
     const hostAddress = await AsyncStorage.getItem(STORAGE_KEYS.HOST_ADDRESS);
 
@@ -969,7 +1004,7 @@ export async function clearSong() {
     // Running TrackPlayer.reset() causes a 300ms delay,
     // Removing the songs individually is more ideal
     const trackPlayerQueue = await TrackPlayer.getQueue();
-    TrackPlayer.remove(generateRange(trackPlayerQueue.length));
+    TrackPlayer.remove(generateRange(trackPlayerQueue.length)).catch((e) => log.warn("player", "Removing tracks from the player failed.", e));
 }
 
 export function clearQueue() {
@@ -1299,13 +1334,14 @@ async function startNewSong(songId: string, recentlyPlayedSong?: RecentlyPlayedS
     useActiveSong.getState().setSongId(songId);
     useAuditionFinished.getState().setPlaylistId(undefined);
 
-    if (recentlyPlayedSongFound) {
-        const timestampSeconds = recentlyPlayedSong?.timestampSeconds ?? 0;
+    // Found implies recentlyPlayedSong is set; the second check only tells the compiler so.
+    if (recentlyPlayedSongFound && recentlyPlayedSong) {
+        const timestampSeconds = recentlyPlayedSong.timestampSeconds ?? 0;
         await TrackPlayer.seekTo(timestampSeconds);
         // markCurrent, not the progress writer: every marker was just cleared above, and only a genuine
         // start/resume may set one. The progress writer deliberately cannot, so a late tick from the song that
         // just finished can't resurrect it as "current" and get itself played twice.
-        await DbQueries.markRecentlyPlayedSongCurrent(db, recentlyPlayedSong?.recentlyPlayedSongId!, timestampSeconds);
+        await DbQueries.markRecentlyPlayedSongCurrent(db, recentlyPlayedSong.recentlyPlayedSongId, timestampSeconds);
     } else {
         await DbQueries.addRecentlyPlayedSong(db, {
             songId: songId,
@@ -1364,7 +1400,7 @@ async function loadTrack(songWithArtist: SongDetails) {
     }
 
     activeStreamUrl = activeSourceIsLocal ? undefined : songUri;
-    console.info(`[player] starting ${songId} from ${downloaded ? "downloads" : prefetched ? "the prefetch cache" : "a stream"}`);
+    log.info("player", `starting ${songId} from ${downloaded ? "downloads" : prefetched ? "the prefetch cache" : "a stream"}`);
 
     // Album art for the lock-screen / media-notification. Without an `artwork` on the track, Media3 has
     // nothing to render, which is why the notification showed no icon. Prefer the already-downloaded local
@@ -1415,10 +1451,11 @@ async function beginListen(song: Song, userId: string, playing: boolean, context
             userId,
             ...scope,
             platform: listenPlatform(Platform.OS, desktopShell() != undefined),
+            deviceId: await deviceIdOrNull(),
             playing,
         });
     } catch (e) {
-        console.warn("[listens] could not open a listen", e);
+        log.warn("listens", "could not open a listen", e);
     }
 }
 
@@ -1438,7 +1475,7 @@ async function openListenForResume() {
     try {
         await openListenIfPlaying(resumeListenInput(activeDb));
     } catch (e) {
-        console.warn("[listens] could not open a listen for the resumed song", e);
+        log.warn("listens", "could not open a listen for the resumed song", e);
     }
 }
 
@@ -1479,7 +1516,7 @@ async function recoverListensForRestart() {
             recover: playing => listenRecorder.recover(playing),
         });
     } catch (e) {
-        console.warn("[listens] could not recover the last run's listens", e);
+        log.warn("listens", "could not recover the last run's listens", e);
     } finally {
         listensRecovered = true;
     }
@@ -1519,7 +1556,7 @@ function scheduleLookaheadRefresh() {
                 await refreshLookaheadOnce();
             } while (lookaheadRefreshAgain);
         } catch (e) {
-            console.warn("[lookahead] refresh failed", e);
+            log.warn("lookahead", "refresh failed", e);
         } finally {
             lookaheadRefreshRunning = false;
         }
@@ -1558,18 +1595,25 @@ async function refreshLookaheadOnce() {
         return;
     }
 
-    console.info(`[lookahead] next: ${upcoming.length ? upcoming.join(", ") : "nothing"}`);
+    log.info("lookahead", `next: ${upcoming.length ? upcoming.join(", ") : "nothing"}`);
     prefetcher.want(songs);
 }
 
-/**
- * The songs the shuffle picks from: the scope's songs when any filter is set, ordered by last_played ASC, or
- * undefined for "the whole library". No scope set used to return nothing, which halted playback after a single
- * song whenever the filters happened to be empty, the dead end reached from any list screen.
- */
-async function getShufflePool(): Promise<ShuffleCandidate[] | undefined> {
-    const songFilters = await getSongFilters();
-    return songFilters.hasAnyFilter() ? await DbQueries.getFilteredSong(db, await shuffleUserId(), songFilters) : undefined;
+/** What the shuffle rules (tools/offlineShuffle) read: the current scope, the server's state, the DB and the cache. */
+async function shuffleSource(): Promise<ShuffleSource> {
+    const userId = await shuffleUserId();
+    return {
+        filters: await getSongFilters(),
+        serverUnreachable: isServerUnreachable(),
+        query: (filters) => DbQueries.getFilteredSong(db, userId, filters),
+        // A song hidden as a duplicate after it was lined up must not play.
+        songExists: async (songId) => (await DbQueries.getSong(db, songId)) != undefined
+            && !await DbQueries.isSongHiddenAsDuplicate(db, userId, songId),
+        isPrefetched: async (songId) => {
+            const song = await DbQueries.getSong(db, songId);
+            return song != undefined && await prefetcher.filesFor(song) != undefined;
+        },
+    };
 }
 
 /**
@@ -1585,7 +1629,7 @@ async function shuffleUserId(): Promise<string> {
  * ahead of the skip with the songs lined up before this one, so both modes pick by one rule.
  */
 async function pickShuffleSong(played: readonly string[]): Promise<string | undefined> {
-    const pool = await getShufflePool();
+    const pool = await shufflePool(await shuffleSource());
 
     if (pool != undefined) {
         // The song that just finished is at the END of the pool, so the selection window off the front cannot
@@ -1606,15 +1650,7 @@ async function pickShuffleSong(played: readonly string[]): Promise<string | unde
     return songId;
 }
 
-/** Whether a song picked ahead may still be the shuffle's next song: still in the scope's pool, or the library. */
+/** Whether a song picked ahead may still be the shuffle's next song (tools/offlineShuffle). */
 async function isShuffleEligible(songId: string): Promise<boolean> {
-    const pool = await getShufflePool();
-
-    if (pool != undefined) {
-        return pool.some(x => x.songId === songId);
-    }
-
-    // A song hidden as a duplicate after it was lined up must not play.
-    return (await DbQueries.getSong(db, songId)) != undefined
-        && !await DbQueries.isSongHiddenAsDuplicate(db, await shuffleUserId(), songId);
+    return await isEligibleForShuffle(songId, await shuffleSource());
 }

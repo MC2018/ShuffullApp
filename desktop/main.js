@@ -1,4 +1,4 @@
-const { app, BrowserWindow, protocol, net, session, globalShortcut, ipcMain, Notification } = require("electron");
+const { app, BrowserWindow, protocol, net, session, globalShortcut, ipcMain, Notification, shell } = require("electron");
 const path = require("node:path");
 const url = require("node:url");
 const media = require("./media");
@@ -110,6 +110,16 @@ function createWindow() {
         console.log(`[renderer:${tag}] ${message}${sourceId ? ` (${sourceId}:${line})` : ""}`);
     });
 
+    // A web link the app opens (Linking.openURL is window.open on web, e.g. a deleted song's YouTube page) goes to the
+    // system browser. Electron's default would open it in a new app window that shares this preload bridge, which no
+    // outside page should get. Nothing in the app needs a second window, so every request is denied here.
+    win.webContents.setWindowOpenHandler(({ url: target }) => {
+        if (/^https?:\/\//i.test(target)) {
+            shell.openExternal(target).catch((error) => console.warn(`Opening ${target} in the browser failed:`, error));
+        }
+        return { action: "deny" };
+    });
+
     // SHUFFULL_DEVTOOLS=1 pnpm desktop:run — opens devtools for network/OPFS inspection.
     if (process.env.SHUFFULL_DEVTOOLS === "1") {
         win.webContents.openDevTools({ mode: "detach" });
@@ -150,6 +160,7 @@ function registerMediaIpc() {
         });
     });
     ipcMain.handle("shuffull:media:exists", (_event, { kind, fileName } = {}) => media.mediaExists(MEDIA_ROOT, kind, fileName));
+    ipcMain.handle("shuffull:media:list", (_event, { kind } = {}) => media.listMedia(MEDIA_ROOT, kind));
     ipcMain.handle("shuffull:media:delete", (_event, { kind, fileName } = {}) => media.deleteMedia(MEDIA_ROOT, kind, fileName));
 }
 

@@ -9,14 +9,18 @@ import path from "path";
 import type { GenericDb } from "@/app/services/db/GenericDb";
 import { addRequests, deadLetterRequests, getDeadLetterRequests, getRequests } from "@/app/services/db/queries/request";
 import { getGenreJams, saveGenreJam } from "@/app/services/db/queries/genreJam";
+import { getSongHidingReports } from "@/app/services/db/queries/duplicateReport";
+import { genreJamTable, songDuplicateReportTable } from "@/app/services/db/schema";
 import { getOpenListens, saveOpenListen } from "@/app/services/db/queries/listen";
+import { getPlayNextIntents, savePlayNextIntent } from "@/app/services/db/queries/playNext";
 import { prepareDatabase, rebuildKeepingLocalData, restoreRescuedTables } from "@/app/services/db/recovery";
 import { RequestType } from "@/app/enums";
 
 /**
  * ShuffullApp#92: a migration that fails used to delete the database file outright, and the outbox with it —
  * queued Keeps, Likes and playlist deletes that exist nowhere else until they are sent — plus the dead letters
- * and the user's genre jams. Genre jams sync now (ShuffullApp#214), so only an unsent one's outbox row is kept.
+ * and the user's genre jams. Genre jams sync now (ShuffullApp#214), so only an unsent one's outbox row is kept;
+ * open listens, play-next intents and duplicate reports are kept too.
  *
  * These run against a real database FILE, so "the app was killed" can be shown by closing it and opening it again.
  */
@@ -133,7 +137,33 @@ const openListen = {
     context: "playlist" as const,
     playlistId: "p1",
     platform: "android",
+    deviceId: "device-1",
     checkpointedAt: new Date("2026-10-01T00:00:43Z"),
+};
+
+// A duplicate report, which hides s2 from u1 until the server rules on it (ShuffullApp#219).
+const duplicateReport = {
+    reportId: "report-1",
+    userId: "u1",
+    songId: "s1",
+    otherSongId: "s2",
+    kind: "duplicate" as const,
+    preferredSongId: "s1",
+    hiddenSongId: "s2",
+    status: "pending" as const,
+    note: null,
+    createdAt: new Date("2026-11-02T09:00:00Z"),
+    version: null,
+};
+
+// A "Request & play next" waiting for its song (ShuffullApp#108).
+const playNextIntent = {
+    userId: "u1",
+    externalSongId: "yt-1",
+    songRequestId: "r1",
+    title: "A song",
+    songId: null,
+    createdAt: new Date("2026-11-02T10:00:00Z"),
 };
 
 // A Keep written by hand on an older schema, which the app's queries can't write to.
@@ -143,13 +173,15 @@ function insertOldKeep() {
 }
 
 describe("a failed migration rebuilds the database and keeps the data only this device has", () => {
-    it("outbox, dead letters and an open listen survive; the server cache is dropped", async () => {
+    it("outbox, dead letters, an open listen, play-next intents and duplicate reports survive; the server cache is dropped", async () => {
         const db = asDb(sqlite);
         await migrateLatest();
         await addRequests(db, [keep, deletePlaylist]);
         await addRequests(db, [{ ...keep, requestId: "keep-2", songId: "s9" }]);
         await deadLetterRequests(db, [{ request: { ...keep, requestId: "keep-2", songId: "s9" }, reason: "not in your library" }]);
         await saveOpenListen(db, openListen);
+        await savePlayNextIntent(db, playNextIntent);
+        await db.insert(songDuplicateReportTable).values(duplicateReport);
         sqlite.exec("INSERT INTO users (user_id, username, version) VALUES ('u1', 'max', 0)");
 
         const fresh = await rebuildKeepingLocalData(db, migrateLatest, deleteFile);
@@ -162,7 +194,9 @@ describe("a failed migration rebuilds the database and keeps the data only this 
         expect(dead).toHaveLength(1);
         expect(dead[0]).toMatchObject({ requestId: "keep-2", songId: "s9", reason: "not in your library" });
         expect(dead[0].request).toMatchObject({ requestId: "keep-2", songId: "s9" });
+        expect(await getSongHidingReports(fresh, "u1", "s2")).toEqual([duplicateReport]);
         expect(await getOpenListens(fresh)).toEqual([openListen]);
+        expect(await getPlayNextIntents(fresh, "u1")).toEqual([playNextIntent]);
         expect(rescued()).toEqual([]);
     });
 
@@ -263,6 +297,51 @@ describe("migration 0035 (genre jams sync per user)", () => {
     });
 });
 
+// 0036_song_duplicate_reports is the newest migration a released build has run, so the migrations after it
+// (0037 and 0038, from batch/2026-11-02) must apply in place to an install that stopped there.
+describe("upgrading a released install (on 0036) to the play-next table", () => {
+    it("an install with data gets the empty table and keeps everything else", async () => {
+        // Migration 0037 only adds play_next_intents (ShuffullApp#108), so an existing install migrates in place.
+        const db = asDb(sqlite);
+        migrateTo(migrationsUpTo("0036_song_duplicate_reports"));
+        await addRequests(db, [keep]);
+        await db.insert(genreJamTable).values(jam);
+        await db.insert(songDuplicateReportTable).values(duplicateReport);
+        sqlite.prepare("INSERT INTO songs (song_id, file_extension, file_hash, name) VALUES ('s1', '.mp3', 'h', 'Song')").run();
+
+        await migrateLatest();
+
+        expect(await getRequests(db, "u1")).toEqual([expect.objectContaining(keep)]);
+        expect(await getGenreJams(db, "u1")).toEqual([expect.objectContaining(jam)]);
+        expect(await getSongHidingReports(db, "u1", "s2")).toEqual([duplicateReport]);
+        expect(sqlite.prepare("SELECT name FROM songs WHERE song_id = 's1'").get()).toEqual({ name: "Song" });
+        expect(await getPlayNextIntents(db, "u1")).toEqual([]);
+        await savePlayNextIntent(db, playNextIntent);
+        expect(await getPlayNextIntents(db, "u1")).toEqual([playNextIntent]);
+    });
+});
+
+describe("upgrading a released install (on 0036) to listen device ids (ShuffullApp#58)", () => {
+    it("takes 0037 and 0038 in place: its open listen keeps, with device_id null", async () => {
+        // Migration 0038 only adds listens.device_id; nothing is rebuilt.
+        const db = asDb(sqlite);
+        migrateTo(migrationsUpTo("0036_song_duplicate_reports"));
+        const { deviceId: _, ...withoutDevice } = openListen;
+        sqlite.prepare(`INSERT INTO listens (listen_id, user_id, song_id, started_at, seconds_listened, song_duration_seconds,
+                        context, playlist_id, platform, checkpointed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+            .run(openListen.listenId, openListen.userId, openListen.songId, openListen.startedAt.getTime(),
+                openListen.secondsListened, openListen.songDurationSeconds, openListen.context, openListen.playlistId,
+                openListen.platform, openListen.checkpointedAt.getTime());
+
+        await migrateLatest();
+
+        expect(await getOpenListens(db)).toEqual([{ ...withoutDevice, deviceId: null }]);
+        const next = { ...openListen, listenId: "listen-2" };
+        await saveOpenListen(db, next);
+        expect(await getOpenListens(db)).toEqual(expect.arrayContaining([next]));
+    });
+});
+
 describe("the preserved rows are never only in memory", () => {
     it("if the rebuild dies before restoring, the rows are still in the file, and the next start restores them", async () => {
         const db = asDb(sqlite);
@@ -271,7 +350,7 @@ describe("the preserved rows are never only in memory", () => {
 
         await expect(rebuildKeepingLocalData(db, async () => { throw new Error("killed mid-migration"); }, deleteFile))
             .rejects.toThrow("killed mid-migration");
-        expect(rescued()).toHaveLength(4); // requests, plus dead_letter_requests, listens and song_duplicate_reports (all empty)
+        expect(rescued()).toHaveLength(5); // requests, plus dead_letter_requests, listens, play_next_intents and song_duplicate_reports (all empty)
 
         // Next launch: the provider migrates (now it works) and restores whatever is rescued.
         const next = restart();

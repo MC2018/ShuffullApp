@@ -1,6 +1,6 @@
 import { afterAll, describe, expect, it } from "vitest";
 import { createRequire } from "node:module";
-import { mkdtempSync, readFileSync, existsSync, readdirSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, existsSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { createHash } from "node:crypto";
 import path from "node:path";
@@ -117,7 +117,7 @@ describe("downloadMedia", () => {
     it("leaves nothing behind when the bytes don't match the name", async () => {
         const root = tempRoot();
         const result = await media.downloadMedia({ root, fetchImpl: fakeFetch(200, body), host: "https://example.test", kind: "music", fileName: `${HASH}.mp3`, verify: true });
-        expect(result.ok).toBe(false);
+        expect(result).toEqual({ ok: false, error: `integrity check failed for music/${HASH}.mp3`, hashMismatch: true });
         expect(existsSync(path.join(root, "music", `${HASH}.mp3`))).toBe(false);
         expect(readdirSync(path.join(root, "temp"))).toEqual([]);
     });
@@ -125,7 +125,7 @@ describe("downloadMedia", () => {
     it("fails on an HTTP error instead of storing the error page", async () => {
         const root = tempRoot();
         const result = await media.downloadMedia({ root, fetchImpl: fakeFetch(404, body), host: "https://example.test", kind: "albumart", fileName: `${HASH}.jpg`, verify: false });
-        expect(result).toEqual({ ok: false, error: `HTTP 404 for albumart/${HASH}.jpg` });
+        expect(result).toEqual({ ok: false, error: `HTTP 404 for albumart/${HASH}.jpg`, status: 404 });
         expect(existsSync(path.join(root, "albumart", `${HASH}.jpg`))).toBe(false);
     });
 
@@ -179,7 +179,7 @@ describe("prefetch store", () => {
         const root = tempRoot();
         const store = media.createPrefetchStore({ root, fetchImpl: serve(body) });
 
-        expect(await store.download("https://example.test", "music", `${HASH}.mp3`)).toEqual({ ok: false, error: `integrity check failed for music/${HASH}.mp3` });
+        expect(await store.download("https://example.test", "music", `${HASH}.mp3`)).toEqual({ ok: false, error: `integrity check failed for music/${HASH}.mp3`, hashMismatch: true });
         expect(await store.exists("music", `${HASH}.mp3`)).toBe(false);
 
         expect(await store.download("https://example.test", "music", goodName)).toEqual({ ok: true, bytes: body.length });
@@ -229,5 +229,29 @@ describe("prefetch store", () => {
         expect(existsSync(root)).toBe(false);
         expect(await store.exists("music", goodName)).toBe(false);
         await store.clear(); // idempotent
+    });
+});
+
+describe("listing the store (ShuffullApp#56)", () => {
+    it("lists only stored files under a name exists would accept", async () => {
+        const root = tempRoot();
+        mkdirSync(path.join(root, "music", `${HASH}.dir`), { recursive: true });
+        mkdirSync(path.join(root, "albumart"));
+        writeFileSync(path.join(root, "music", `${HASH}.mp3`), "a");
+        writeFileSync(path.join(root, "music", "notes.txt"), "b");
+        writeFileSync(path.join(root, "albumart", `${HASH}.jpg`), "c");
+
+        expect(await media.listMedia(root, "music")).toEqual([`${HASH}.mp3`]);
+        expect(await media.listMedia(root, "albumart")).toEqual([`${HASH}.jpg`]);
+        expect(await media.listMedia(root, "temp")).toEqual([]);
+    });
+
+    it("treats a folder that was never created as empty, and rejects any other read error", async () => {
+        const root = tempRoot();
+        expect(await media.listMedia(root, "music")).toEqual([]);
+
+        // A file where the folder should be: not "nothing stored", so the renderer must not forget its downloads.
+        writeFileSync(path.join(root, "music"), "");
+        await expect(media.listMedia(root, "music")).rejects.toThrow();
     });
 });

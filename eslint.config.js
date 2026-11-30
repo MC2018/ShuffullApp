@@ -18,6 +18,18 @@ const compat = new FlatCompat({
 });
 
 module.exports = defineConfig([{
+    // `pnpm lint` is `expo lint .`, and neither it nor ESLint reads .gitignore. So the generated outputs listed there
+    // are named here, or a checkout where Expo has run fails lint on them (expo-env.d.ts has no trailing newline).
+    // android/ is tracked but holds only the native project and its build output.
+    ignores: [
+        ".expo/**",
+        "dist/**",
+        "web-build/**",
+        "expo-env.d.ts",
+        "ios/**",
+        "android/**",
+    ],
+}, {
     files: ["**/*.ts", "**/*.tsx"],
     languageOptions: {
         parser: tsParser,
@@ -45,20 +57,22 @@ module.exports = defineConfig([{
     ),
 
     rules: {
-        "no-console": "warn",
+        // Log through `log` from @/app/tools/log, which tags each line so the device log can be grepped by area.
+        "no-console": "error",
         "eqeqeq": "off",
         "curly": "error",
         "semi": ["error", "always"],
         "quotes": ["error", "double"],
-        "indent": ["warn", 4, { "SwitchCase": 1 }],
+        "indent": ["warn", 4, { "SwitchCase": 1, "flatTernaryExpressions": true }],
         "@typescript-eslint/no-unused-vars": ["error", {
             argsIgnorePattern: "^_",
             varsIgnorePattern: "^_",
             caughtErrorsIgnorePattern: "^_",
             ignoreRestSiblings: true,
         }],
-        // A warning until ShuffullApp#153 handles the existing call sites.
-        "@typescript-eslint/no-floating-promises": "warn",
+        // A dropped promise loses its rejection. `await` it, `.catch` and log it, or `void` it when nothing inside can
+        // reject (say why in a comment).
+        "@typescript-eslint/no-floating-promises": "error",
         "eol-last": ["error", "always"],
         // react-native-web's Alert.alert is an empty stub: on desktop it shows nothing and never runs a button.
         "no-restricted-imports": ["error", {
@@ -74,5 +88,12 @@ module.exports = defineConfig([{
     files: ["app/tools/dialog.ts"],
     rules: {
         "no-restricted-imports": "off",
+    },
+}, {
+    // The one place allowed to call console: the logger every other module writes through. Tests may too, since
+    // they check what reached it.
+    files: ["app/tools/log.ts", "tests/**"],
+    rules: {
+        "no-console": "off",
     },
 }]);

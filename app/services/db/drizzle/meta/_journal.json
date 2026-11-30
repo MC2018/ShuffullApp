@@ -260,6 +260,20 @@
       "when": 1795165022142,
       "tag": "0036_song_duplicate_reports",
       "breakpoints": true
+    },
+    {
+      "idx": 37,
+      "version": "6",
+      "when": 1796027251476,
+      "tag": "0037_add_play_next_intents",
+      "breakpoints": true
+    },
+    {
+      "idx": 38,
+      "version": "6",
+      "when": 1796027253445,
+      "tag": "0038_add_listen_device_id",
+      "breakpoints": true
     }
   ]
 }

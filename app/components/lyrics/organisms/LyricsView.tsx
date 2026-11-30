@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { LayoutChangeEvent, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useProgress } from "react-native-track-player";
 import AsyncStorage from "@react-native-async-storage/async-storage";
@@ -7,6 +7,7 @@ import { MediaManager } from "@/app/services/media-manager";
 import { STORAGE_KEYS } from "@/app/constants/storageKeys";
 import { activeLineIndex, LrcLine, parseLrc } from "@/app/tools/lrc";
 import { useTheme } from "@/app/theme";
+import { log } from "@/app/tools/log";
 
 const NUDGE_STEP_MS = 250;
 // Poll playback often enough that line changes feel tight without thrashing render.
@@ -59,7 +60,7 @@ function SyncedLyrics({ song, lrc }: { song: Song; lrc: string }) {
             if (!cancelled) {
                 setManualOffsetMs(stored ? parseInt(stored, 10) || 0 : 0);
             }
-        })();
+        })().catch((e) => log.warn("lyrics", "Loading the lyrics offset failed.", e));
         return () => {
             cancelled = true;
         };
@@ -75,7 +76,9 @@ function SyncedLyrics({ song, lrc }: { song: Song; lrc: string }) {
     const positionMs = position * 1000 + manualOffsetMs;
     const active = activeLineIndex(lines, positionMs);
 
-    const scrollToActive = (animated: boolean) => {
+    // Memoised on `active` alone (everything else it reads is a ref), so the effect below still fires only when the
+    // active line changes, not on every progress tick.
+    const scrollToActive = useCallback((animated: boolean) => {
         if (active < 0) {
             return;
         }
@@ -85,7 +88,7 @@ function SyncedLyrics({ song, lrc }: { song: Song; lrc: string }) {
         }
         const y = Math.max(0, layout.y - containerHeight.current / 2 + layout.h / 2);
         scrollRef.current?.scrollTo({ y, animated });
-    };
+    }, [active]);
 
     // Keep the active line centered. Instant on the first successful scroll, animated afterwards.
     useEffect(() => {
@@ -93,7 +96,7 @@ function SyncedLyrics({ song, lrc }: { song: Song; lrc: string }) {
         if (!didInitialJump.current && lineLayouts.current[active] && containerHeight.current) {
             didInitialJump.current = true;
         }
-    }, [active]);
+    }, [active, scrollToActive]);
 
     const nudge = async (deltaMs: number) => {
         const next = manualOffsetMs + deltaMs;

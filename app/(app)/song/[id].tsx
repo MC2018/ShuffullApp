@@ -22,9 +22,11 @@ import RatingControl from "@/app/components/likes/atoms/RatingControl";
 import SongDownloadControl from "@/app/components/downloading/atoms/SongDownloadControl";
 import ReportSongControl from "@/app/components/duplicates/ReportSongControl";
 import AddToPlaylistSheet from "@/app/components/playlists/AddToPlaylistSheet";
+import PlayNextButton from "@/app/components/music-control/atoms/PlayNextButton";
 import { AlbumArt, Button, Chip, IconButton, Screen, SectionHeader, Text, TextField } from "@/app/components/ui";
 import { useTheme } from "@/app/theme";
 import { showAlert } from "@/app/tools/dialog";
+import { log } from "@/app/tools/log";
 
 const defaultArt: ImageURISource = require("@/assets/images/default-album-art.jpg");
 type ArtSource = ImageURISource | { uri: string };
@@ -84,7 +86,8 @@ export default function SongScreen() {
             return;
         }
         let cancelled = false;
-        (async () => {
+        // Never rejects: everything in it that can fail is caught inside.
+        void (async () => {
             try {
                 const fetched = await DbQueries.fetchSongDetails(db, songId);
                 const songTags = await DbQueries.getTagsFromSong(db, songId);
@@ -107,7 +110,7 @@ export default function SongScreen() {
         return () => {
             cancelled = true;
         };
-    }, [songId, userId]);
+    }, [db, songId, userId]);
 
     // Re-checked on every song-state bump, so a report or undo made elsewhere (Settings, a sync) shows here too.
     useEffect(() => {
@@ -119,7 +122,7 @@ export default function SongScreen() {
             if (!cancelled) {
                 setHiddenAsDuplicate(hidden);
             }
-        });
+        }).catch((e) => log.warn("song", "Checking whether the song is hidden as a duplicate failed.", e));
         return () => {
             cancelled = true;
         };
@@ -233,7 +236,7 @@ export default function SongScreen() {
                 payload,
             }]);
         } catch (e) {
-            console.log(e);
+            log.warn("song-edit", "Couldn't save the metadata edit.", e);
             showAlert("Couldn't save", "Something went wrong applying the edit.");
             setSaving(false);
             return;
@@ -244,7 +247,7 @@ export default function SongScreen() {
         try {
             await refresh();
         } catch (e) {
-            console.warn("[song] edit saved, but reloading the screen failed:", e);
+            log.warn("song", "Edit saved, but reloading the screen failed.", e);
         } finally {
             setEditing(false);
             setSaving(false);
@@ -392,7 +395,7 @@ export default function SongScreen() {
                                 </View>
                             ) : null}
 
-                            {/* Action bar: like · dislike · download on the left, prominent Play on the right. */}
+                            {/* Action bar: like · dislike · download on the left, Play next and a prominent Play on the right. */}
                             <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginTop: theme.space.lg }}>
                                 <View style={{ flexDirection: "row", alignItems: "center", gap: theme.space.lg }}>
                                     <RatingControl songId={details.song.songId} />
@@ -429,14 +432,17 @@ export default function SongScreen() {
                                         onReported={(hiddenSongId) => setHiddenAsDuplicate((was) => was || hiddenSongId === details.song.songId)}
                                     />
                                 </View>
-                                <IconButton
-                                    name="play"
-                                    size={26}
-                                    filled
-                                    round={58}
-                                    onPress={() => MediaManager.playSpecificSong(details.song.songId)}
-                                    accessibilityLabel="Play"
-                                />
+                                <View style={{ flexDirection: "row", alignItems: "center", gap: theme.space.md }}>
+                                    <PlayNextButton songId={details.song.songId} name={details.song.name} />
+                                    <IconButton
+                                        name="play"
+                                        size={26}
+                                        filled
+                                        round={58}
+                                        onPress={() => MediaManager.playSpecificSong(details.song.songId)}
+                                        accessibilityLabel="Play"
+                                    />
+                                </View>
                             </View>
 
                             {genres.length > 0 ? (

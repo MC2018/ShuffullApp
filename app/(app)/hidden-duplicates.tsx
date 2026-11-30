@@ -9,6 +9,7 @@ import { useSongStateRevision } from "@/app/services/media-manager/mediaManager"
 import { IconButton, ListRow, Screen, Text } from "@/app/components/ui";
 import { useTheme } from "@/app/theme";
 import { showAlert } from "@/app/tools/dialog";
+import { log } from "@/app/tools/log";
 
 // Settings → Hidden duplicates (ShuffullApp#219): every song the user's duplicate reports hide from them, with an
 // Undo that withdraws the report and brings the song back. A hide is per user and never a dislike.
@@ -24,7 +25,7 @@ export default function HiddenDuplicatesScreen() {
     }, [db, userId]);
 
     useEffect(() => {
-        load();
+        load().catch((e) => log.warn("duplicates", "Loading the hidden duplicates failed.", e));
     }, [load, revision]);
 
     const undo = async (hiddenSongId: string) => {

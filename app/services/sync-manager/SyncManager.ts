@@ -5,19 +5,41 @@ import * as ApiModels from "@/app/services/api/models";
 import { chunk, deterministicId, distinctBy, distinctByLast, generateId } from "@/app/tools";
 import axios, { HttpStatusCode } from "axios";
 import { RequestType } from "@/app/enums";
-import { ApiStatusFailureError, statusOfFailure } from "@/app/services/api/errors";
+import { ApiStatusFailureError, isUnreachableStatus, statusOfFailure } from "@/app/services/api/errors";
+import { useServerReachability } from "@/app/services/connectivity/serverReachability";
 import { GenericDb } from "@/app/services/db/GenericDb";
 import { withTransaction } from "@/app/services/db/transaction";
 import { Downloader } from "@/app/services/downloader/Downloader";
 import { STORAGE_KEYS } from "@/app/constants/storageKeys";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { ListenStatsAttempt, listenStatsDue } from "@/app/tools/listenStats";
-import { collectNewSongIds, duplicateReportFeedStart, duplicateReportOutcomes, DuplicateReportSyncKey, FEED_START, failedKeeps, failedListens, groupRequestsIntoBatches, holdBehindRefused, keepsDueForRetry, markRefused, mergeDuplicateReports, mergeGenreJams, OUTBOX_MAX_BATCH_SIZE, pageFeed, partitionRejectedRequests, playlistDeleteHold, playlistsToFetch, pendingSongMisses, SONG_FIELDS_REVISION, SONG_LIST_MAX_IDS, songFeedStart, songReconcileDue, SongReconcileState, songsGoneFromServer, summarizeRetagFailures, SYNC_INTERVAL_MS, syncTicksToSkip, toRetagItems, withoutPendingDeletes } from "@/app/services/sync-manager/syncLogic";
+import { collectNewSongIds, duplicateReportFeedStart, duplicateReportOutcomes, DuplicateReportSyncKey, failedKeeps, failedListens, FEED_START, groupRequestsIntoBatches, holdBehindRefused, keepsDueForRetry, markRefused, mergeDuplicateReports, mergeGenreJams, OUTBOX_MAX_BATCH_SIZE, pageFeed, partitionRejectedRequests, pendingSongMisses, playlistDeleteHold, playlistsToFetch, SONG_FIELDS_REVISION, SONG_LIST_MAX_IDS, songFeedStart, songReconcileDue, SongReconcileState, songsGoneFromServer, summarizeRetagFailures, SYNC_INTERVAL_MS, syncTicksToSkip, toRetagItems, withoutPendingDeletes } from "@/app/services/sync-manager/syncLogic";
+import { log } from "@/app/tools/log";
 
 /** What one outbox batch came back with: the status sync() acts on, and the error text when it failed. */
 interface RunResult {
     statusCode: number;
     reason?: string;
+}
+
+/** The request types the outbox pushes. OverallSync is the pull, and nothing queues Authenticate. */
+type PushedRequestType = Exclude<RequestType, RequestType.OverallSync | RequestType.Authenticate>;
+
+/**
+ * Thrown inside a sync whose SyncManager was disposed while it ran (see SyncManager.disposed), to stop it before its
+ * next write. sync() swallows it: a stopped sync is neither a failure nor a backoff.
+ */
+class SyncStoppedError extends Error {
+    constructor() {
+        super("The sync was stopped because its account logged out.");
+    }
+}
+
+/** Sends a batch's rows one call at a time, in queue order; the first failure stops the rest. */
+async function eachInOrder<T>(requests: T[], send: (request: T) => Promise<unknown>): Promise<void> {
+    for (const request of requests) {
+        await send(request);
+    }
 }
 
 export class SyncManager {
@@ -35,19 +57,62 @@ export class SyncManager {
     ticksToSkip = 0;
     // The last time the listen stats were fetched (see refreshListenStats). In memory only: a restart fetches once.
     listenStatsAttempt: ListenStatsAttempt | null = null;
-    
-    constructor(db: GenericDb, api: ApiClient, userId: string, logout: () => Promise<void>) {
+    // Called after each sync that pulled, so what depends on the library (play-next) can see what just arrived. Optional:
+    // the tests build a SyncManager without its constructor.
+    onSynced?: () => void;
+    // Set by dispose(). A sync still running checks it before each write and stops there, so an account that logged
+    // out can't write into the next account's library (ShuffullApp#193). Unset, so false, in the tests' managers.
+    private disposed?: boolean;
+    // The sync running now, for stopAll to wait on.
+    private running?: Promise<void>;
+    // Every manager not yet disposed, plus any disposed one whose sync is still running: what stopAll stops.
+    private static readonly live = new Set<SyncManager>();
+
+    constructor(db: GenericDb, api: ApiClient, userId: string, logout: () => Promise<void>, onSynced?: () => void) {
         this.db = db;
         this.api = api;
         this.userId = userId;
         this.logout = logout;
+        this.onSynced = onSynced;
+        SyncManager.live.add(this);
         // sync() never rejects, so neither call can leave an unhandled rejection behind.
         this.timerId = setInterval(() => void this.sync(), SYNC_INTERVAL_MS);
         void this.sync();
     }
 
-    async dispose() {
+    dispose() {
+        this.disposed = true;
         clearInterval(this.timerId);
+        if (!this.syncing) {
+            SyncManager.live.delete(this);
+        }
+    }
+
+    /**
+     * Disposes every SyncManager and waits up to `timeoutMs` for a sync still running to end. For an account change
+     * (services/auth/accountSwitch): the old account's sync must not write after its songs were cleared. Resolves
+     * whether every sync ended in time. One that didn't writes nothing more anyway: it checks `disposed` inside its
+     * write transactions, and the clear's transaction waits behind one it already started.
+     */
+    static async stopAll(timeoutMs: number): Promise<boolean> {
+        const running: Promise<void>[] = [];
+        for (const manager of [...SyncManager.live]) {
+            manager.dispose();
+            if (manager.running != undefined) {
+                running.push(manager.running);
+            }
+        }
+        if (!running.length) {
+            return true;
+        }
+
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const timedOut = new Promise<boolean>((resolve) => { timer = setTimeout(() => resolve(false), timeoutMs); });
+        try {
+            return await Promise.race([Promise.all(running).then(() => true), timedOut]);
+        } finally {
+            clearTimeout(timer);
+        }
     }
 
     // Syncs at once and drops any backoff, for when its cause has just gone away: the connection is back, or the app
@@ -63,52 +128,77 @@ export class SyncManager {
         try {
             await DbQueries.addRequests(this.db, requests);
         } catch (e) {
-            console.log(e);
+            log.error("sync", "Could not add requests to the outbox.", e);
         }
     }
 
-    // One sync, unless one is running or this tick is sat out after failures. Never rejects: a throw is logged and
-    // counted as a failure, so the interval that calls this has nothing to drop.
-    private async sync() {
-        if (this.syncing) {
-            return;
+    // One sync, unless one is running, this manager was disposed, or this tick is sat out after failures. Never rejects:
+    // a throw is logged and counted as a failure, so the interval that calls this has nothing to drop.
+    private sync(): Promise<void> {
+        if (this.syncing || this.disposed) {
+            return Promise.resolve();
         }
         if (this.ticksToSkip > 0) {
             this.ticksToSkip--;
-            return;
+            return Promise.resolve();
         }
 
         this.syncing = true;
+        SyncManager.live.add(this);
+        this.running = this.syncOnce();
+        return this.running;
+    }
 
+    private async syncOnce() {
         try {
-            const reached = await this.pushAndPull();
-            this.failedSyncs = reached ? 0 : this.failedSyncs + 1;
+            const { statusCode, loggedOut } = await this.pushAndPull();
+            // A sync that logged out isn't the server failing, so it doesn't back off.
+            this.failedSyncs = statusCode == HttpStatusCode.Ok || loggedOut ? 0 : this.failedSyncs + 1;
+            useServerReachability.getState().setReachability(isUnreachableStatus(statusCode) ? "unreachable" : "reachable");
         } catch (e) {
-            console.error("[sync] Sync failed:", e);
+            if (e instanceof SyncStoppedError) {
+                log.info("sync", "Stopped the sync of an account that logged out before its next write.");
+                return;
+            }
+            log.error("sync", "Sync failed:", e);
             this.failedSyncs++;
         } finally {
             this.ticksToSkip = syncTicksToSkip(this.failedSyncs);
             if (this.ticksToSkip > 0) {
-                console.log(
-                    `[sync] ${this.failedSyncs} failed syncs in a row; ` +
+                log.info("sync",
+                    `${this.failedSyncs} failed syncs in a row; ` +
                     `next try in ${(this.ticksToSkip + 1) * SYNC_INTERVAL_MS / 1000}s.`);
             }
             this.syncing = false;
+            this.running = undefined;
+            if (this.disposed) {
+                SyncManager.live.delete(this);
+            }
         }
     }
 
-    // Pushes the outbox in order, then pulls. False when the server couldn't be reached or failed (no answer, a 5xx,
-    // a failed pull), which backs the next sync off. A 4xx on one batch isn't that: the rest still goes, except rows
-    // about the same song or playlist, which wait so they can't overtake it.
-    private async pushAndPull(): Promise<boolean> {
+    // Ends a sync whose manager was disposed while it ran (see `disposed`). Called before each write.
+    private throwIfStopped() {
+        if (this.disposed) {
+            throw new SyncStoppedError();
+        }
+    }
+
+    // Pushes the outbox in order, then pulls. Returns 200, or the status that stopped it: a 401 on a push or the pull
+    // (logged out), or anything else when the server couldn't be reached or failed (no answer, a 5xx, a failed pull),
+    // which backs the next sync off. A 4xx on one batch isn't that: the rest still goes, except rows about the same song
+    // or playlist, which wait so they can't overtake it.
+    private async pushAndPull(): Promise<{ statusCode: number; loggedOut?: boolean }> {
         const requestBatches = groupRequestsIntoBatches(await DbQueries.getRequests(this.db, this.userId));
 
         const refused = new Set<string>(); // songs and playlists with a row refused this sync, kept for retry
         let listensSent = false; // the stats have moved, so refreshListenStats needn't wait out its interval
         for (const queuedBatch of requestBatches) {
+            // Between batches, never between a send and its delete, so nothing sent is sent again.
+            this.throwIfStopped();
             const { ready: requestBatch, held } = holdBehindRefused(queuedBatch, refused);
             if (held.length) {
-                console.warn(`[sync] Holding ${held.length} request(s) behind a refused one for the same song or playlist.`);
+                log.warn("sync", `Holding ${held.length} request(s) behind a refused one for the same song or playlist.`);
             }
             if (!requestBatch.length) {
                 continue;
@@ -116,14 +206,10 @@ export class SyncManager {
 
             if (requestBatch[0]?.requestType == RequestType.DeletePlaylist) {
                 const { hold, statusCode } = await this.checkDeleteHold(requestBatch[0] as DbModels.DeletePlaylistRequest);
-                if (statusCode == HttpStatusCode.Unauthorized) {
-                    await this.logout();
-                    return true;
-                } else if (statusCode) {
-                    console.log(`Cannot access server. Status code: ${statusCode}`);
-                    return false;
+                if (statusCode) {
+                    return await this.stopSync(statusCode);
                 } else if (hold) {
-                    console.warn(`[sync] Holding playlist delete ${requestBatch[0].playlistId}: ${hold}.`);
+                    log.warn("sync", `Holding playlist delete ${requestBatch[0].playlistId}: ${hold}.`);
                     continue;
                 }
             }
@@ -131,8 +217,7 @@ export class SyncManager {
             const { statusCode, reason } = await this.runRequests(requestBatch);
 
             if (statusCode == HttpStatusCode.Unauthorized) {
-                await this.logout();
-                return true;
+                return await this.stopSync(statusCode);
             } else if (200 <= statusCode && statusCode <= 299) {
                 // By id: a row replaced while this batch was in flight (enqueueSongRetag) has a new id and stays.
                 await DbQueries.deleteRequests(this.db, requestBatch.map(x => x.requestId));
@@ -143,8 +228,8 @@ export class SyncManager {
                 // window so a transient cause (a stale token, a server-side fix) recovers by itself, then
                 // move them to the dead-letter table with the reason. Either way, say so out loud.
                 const { abandon, keep } = partitionRejectedRequests(requestBatch, new Date());
-                console.warn(
-                    `[sync] ${statusCode} on ${requestBatch.length} request(s) of type ` +
+                log.warn("sync",
+                    `${statusCode} on ${requestBatch.length} request(s) of type ` +
                     `${requestBatch[0]?.requestType}: retaining ${keep.length} for retry, ` +
                     `dead-lettering ${abandon.length} past the retry window. ${reason ?? ""}`);
                 await DbQueries.deadLetterRequests(this.db, abandon.map(request => ({
@@ -155,8 +240,7 @@ export class SyncManager {
                 markRefused(keep, refused);
             } else if (500 <= statusCode) {
                 // Stops here, so nothing queued after this batch overtakes it.
-                console.log(`Cannot access server. Status code: ${statusCode}`);
-                return false;
+                return await this.stopSync(statusCode);
             }
         }
 
@@ -167,98 +251,95 @@ export class SyncManager {
             requestType: RequestType.OverallSync,
             userId: this.userId
         };
+        this.throwIfStopped();
         const { statusCode } = await this.runRequests([overallSyncRequest]);
         if (statusCode != HttpStatusCode.Ok) {
-            return false;
+            return await this.stopSync(statusCode, { quiet: true });
         }
         await this.reconcileSongs();
+        this.throwIfStopped();
         await this.refreshListenStats(listensSent);
-        return true;
+        this.onSynced?.();
+        return { statusCode: HttpStatusCode.Ok };
+    }
+
+    // Ends this sync on a status that stops it. A 401 means the session is gone (revoked, expired, or the user deleted),
+    // so it logs out, through the guard SyncManagerProvider passes in (logoutUnlessReplaced). Anything else is the
+    // server being unreachable or failing, which sync() backs off from. The API answers 503, not 401, when it can't
+    // check the session because its database is down (Shuffull#108), so an outage never logs out.
+    private async stopSync(statusCode: number, { quiet = false } = {}): Promise<{ statusCode: number; loggedOut?: boolean }> {
+        if (statusCode == HttpStatusCode.Unauthorized) {
+            await this.logout();
+            return { statusCode, loggedOut: true };
+        }
+        if (!quiet) {
+            log.info("sync", `Cannot access server. Status code: ${statusCode}`);
+        }
+        return { statusCode };
     }
 
     private async runRequests(requests: DbModels.Request[]): Promise<RunResult> {
-        const singleRequest = requests[0];
-        const requestType = singleRequest.requestType as RequestType;
-
-        switch (requestType) {
-            case RequestType.UpdateSongLastPlayed:
-                return await this.attempt(() => this.api.userSongUpdateLastPlayed(requests as DbModels.UpdateSongLastPlayedRequest[]));
-            case RequestType.OverallSync:
-                return { statusCode: await this.overallSync() };
-            case RequestType.CreateUserSong:
-                return await this.attempt(() => this.api.userSongCreateMany((requests as DbModels.CreateUserSongRequest[]).map(x => x.songId)));
-            case RequestType.SetSongLikeStatus:
-                // Processed individually, so each batch is a single song; loop defensively all the same.
-                return await this.attempt(async () => {
-                    for (const request of requests as DbModels.SetSongLikeStatusRequest[]) {
-                        await this.api.userSongSetLikeStatus(request.songId, request.likeStatus);
-                    }
-                });
-            case RequestType.FlagSongForReplacement:
-                // Batched: one idempotent POST per flagged song (server skips songs already queued).
-                return await this.attempt(async () => {
-                    for (const request of requests as DbModels.FlagSongForReplacementRequest[]) {
-                        await this.api.flagSongForReplacement(request.songId);
-                    }
-                });
-            case RequestType.UpdateSongMetadata:
-                // Processed individually, so each batch is a single song; loop defensively all the same.
-                return await this.attempt(async () => {
-                    for (const request of requests as DbModels.UpdateSongMetadataRequest[]) {
-                        await this.api.songUpdate(request.songId, request.payload);
-                    }
-                });
-            case RequestType.SongRetag:
-                return await this.attempt(() => this.keepAndRetag(requests as DbModels.SongRetagRequest[]));
-            case RequestType.DeletePlaylist:
-                // Processed individually, so each batch is a single playlist; loop defensively all the same. The
-                // local rows were already removed optimistically when the user deleted; this just tells the server
-                // (which also purges the un-kept audition songs). sync() holds these while any Keep is unrecorded.
-                return await this.attempt(async () => {
-                    for (const request of requests as DbModels.DeletePlaylistRequest[]) {
-                        await this.api.playlistDelete(request.playlistId);
-                    }
-                });
-            case RequestType.RecordListen:
-                return await this.attempt(() => this.recordListens(requests as DbModels.RecordListenRequest[]));
-            case RequestType.SaveGenreJam:
-                // Processed individually; loop defensively all the same. The local row was written with the request.
-                return await this.attempt(async () => {
-                    for (const request of requests as DbModels.SaveGenreJamRequest[]) {
-                        await this.api.genreJamSave(request.payload);
-                    }
-                });
-            case RequestType.DeleteGenreJam:
-                return await this.attempt(async () => {
-                    for (const request of requests as DbModels.DeleteGenreJamRequest[]) {
-                        await this.api.genreJamDelete(request.payload.genreJamId);
-                    }
-                });
-            case RequestType.ReportDuplicate:
-                return await this.attempt(() => this.reportDuplicates(requests as DbModels.ReportDuplicateRequest[]));
-            case RequestType.WithdrawDuplicateReport:
-                // Processed individually; loop defensively all the same. The local report was marked withdrawn with
-                // the request.
-                return await this.attempt(async () => {
-                    for (const request of requests as DbModels.WithdrawDuplicateReportRequest[]) {
-                        try {
-                            await this.api.duplicateReportWithdraw(request.payload.reportId);
-                        } catch (e) {
-                            // 404: the server holds no such report of this user's: it was refused (and dead-lettered
-                            // here), or never reached it. Either way nothing hides the song there, which is what the
-                            // withdraw asks for, so it is done. Keeping it would hold it for days and then dead-letter
-                            // an undo that already took effect.
-                            if (statusOfFailure(e) != HttpStatusCode.NotFound) {
-                                throw e;
-                            }
-                            console.warn(`[sync] Withdrawing duplicate report ${request.payload.reportId}: the server has no such report.`);
-                        }
-                    }
-                });
-            default:
-                throw new Error("A request type has no method to call.");
+        const requestType = requests[0].requestType as RequestType;
+        if (requestType == RequestType.OverallSync) {
+            return { statusCode: await this.overallSync() };
         }
+
+        const send = SyncManager.senders[requestType as PushedRequestType];
+        if (!send) {
+            throw new Error("A request type has no method to call.");
+        }
+        return await this.attempt(() => send(this, requests));
     }
+
+    // What sends one batch of each queued request type. Every one runs inside attempt(), the one place a thrown error
+    // becomes the status sync() acts on, so a sender only calls the API and throws. Static, so a SyncManager built
+    // without its constructor (the tests) has it too.
+    private static readonly senders: Record<PushedRequestType, (sync: SyncManager, requests: DbModels.Request[]) => Promise<unknown>> = {
+        [RequestType.UpdateSongLastPlayed]: (sync, requests) =>
+            sync.api.userSongUpdateLastPlayed(requests as DbModels.UpdateSongLastPlayedRequest[]),
+        // No longer queued (last-played creates the server row, Shuffull#2). Kept so rows older builds queued
+        // still drain; removing it is Shuffull#126.
+        [RequestType.CreateUserSong]: (sync, requests) =>
+            sync.api.userSongCreateMany((requests as DbModels.CreateUserSongRequest[]).map(x => x.songId)),
+        // Processed individually, so each batch is a single song; loop defensively all the same.
+        [RequestType.SetSongLikeStatus]: (sync, requests) => eachInOrder(requests as DbModels.SetSongLikeStatusRequest[],
+            request => sync.api.userSongSetLikeStatus(request.songId, request.likeStatus)),
+        // Batched: one idempotent POST per flagged song (server skips songs already queued).
+        [RequestType.FlagSongForReplacement]: (sync, requests) => eachInOrder(requests as DbModels.FlagSongForReplacementRequest[],
+            request => sync.api.flagSongForReplacement(request.songId)),
+        // Processed individually, so each batch is a single song; loop defensively all the same.
+        [RequestType.UpdateSongMetadata]: (sync, requests) => eachInOrder(requests as DbModels.UpdateSongMetadataRequest[],
+            request => sync.api.songUpdate(request.songId, request.payload)),
+        [RequestType.SongRetag]: (sync, requests) => sync.keepAndRetag(requests as DbModels.SongRetagRequest[]),
+        // Processed individually, so each batch is a single playlist; loop defensively all the same. The local rows were
+        // already removed optimistically when the user deleted; this just tells the server (which also purges the
+        // un-kept audition songs). pushAndPull holds these while any Keep is unrecorded (checkDeleteHold).
+        [RequestType.DeletePlaylist]: (sync, requests) => eachInOrder(requests as DbModels.DeletePlaylistRequest[],
+            request => sync.api.playlistDelete(request.playlistId)),
+        [RequestType.RecordListen]: (sync, requests) => sync.recordListens(requests as DbModels.RecordListenRequest[]),
+        // Processed individually; loop defensively all the same. The local row was written with the request.
+        [RequestType.SaveGenreJam]: (sync, requests) => eachInOrder(requests as DbModels.SaveGenreJamRequest[],
+            request => sync.api.genreJamSave(request.payload)),
+        [RequestType.DeleteGenreJam]: (sync, requests) => eachInOrder(requests as DbModels.DeleteGenreJamRequest[],
+            request => sync.api.genreJamDelete(request.payload.genreJamId)),
+        [RequestType.ReportDuplicate]: (sync, requests) => sync.reportDuplicates(requests as DbModels.ReportDuplicateRequest[]),
+        // Processed individually; loop defensively all the same. The local report was marked withdrawn with the request.
+        [RequestType.WithdrawDuplicateReport]: (sync, requests) => eachInOrder(requests as DbModels.WithdrawDuplicateReportRequest[],
+            async request => {
+                try {
+                    await sync.api.duplicateReportWithdraw(request.payload.reportId);
+                } catch (e) {
+                    // 404: the server holds no such report of this user's: it was refused (and dead-lettered here), or
+                    // never reached it. Either way nothing hides the song there, which is what the withdraw asks for,
+                    // so it is done. Keeping it would hold it for days and then dead-letter an undo that already took
+                    // effect.
+                    if (statusOfFailure(e) != HttpStatusCode.NotFound) {
+                        throw e;
+                    }
+                    log.warn("sync", `Withdrawing duplicate report ${request.payload.reportId}: the server has no such report.`);
+                }
+            }),
+    };
 
     // Runs one batch's calls and reports the status sync() acts on, plus the error text for the log and any
     // dead-letter row. statusOfFailure is the one place a thrown error becomes a status.
@@ -296,7 +377,7 @@ export class SyncManager {
                 if (statusCode == HttpStatusCode.Unauthorized || statusCode >= 500) {
                     return { hold: hold.reason, statusCode };
                 }
-                console.warn(`[sync] Re-sending dead-lettered keeps was rejected with ${statusCode}.`, e);
+                log.warn("sync", `Re-sending dead-lettered keeps was rejected with ${statusCode}.`, e);
             }
             // Recorded only once the server answered, so an outage doesn't push the next try out by the interval.
             const now = Date.now();
@@ -321,8 +402,8 @@ export class SyncManager {
         // behind it re-sends it now and then instead (checkDeleteHold), in case that verdict changes.
         const failures = failedKeeps(requests, response?.results);
         if (failures.length) {
-            console.warn(
-                `[sync] ${failures.length}/${requests.length} keep(s) not recorded, dead-lettered: ` +
+            log.warn("sync",
+                `${failures.length}/${requests.length} keep(s) not recorded, dead-lettered: ` +
                 `${[...new Set(failures.map(x => x.reason))].join("; ")}`);
             await DbQueries.deadLetterRequests(this.db, failures);
         }
@@ -346,12 +427,12 @@ export class SyncManager {
             const retag = await this.api.songRetag(items);
             const { songIds: notEnriched, reasons } = summarizeRetagFailures(retag?.results);
             if (notEnriched.length) {
-                console.warn(
-                    `[sync] ${notEnriched.length}/${items.length} re-tag(s) did not enrich: ` +
+                log.warn("sync",
+                    `${notEnriched.length}/${items.length} re-tag(s) did not enrich: ` +
                     `${reasons.join("; ")}`);
             }
         } catch (e) {
-            console.warn(`[sync] Re-tag after keep failed with ${statusOfFailure(e)}; the keeps are recorded.`, e);
+            log.warn("sync", `Re-tag after keep failed with ${statusOfFailure(e)}; the keeps are recorded.`, e);
         }
     }
 
@@ -362,8 +443,8 @@ export class SyncManager {
         const response = await this.api.listenRecord(requests.map(x => x.payload));
         const failures = failedListens(requests, response.results);
         if (failures.length) {
-            console.warn(
-                `[sync] ${failures.length}/${requests.length} listen(s) not recorded, dead-lettered: ` +
+            log.warn("sync",
+                `${failures.length}/${requests.length} listen(s) not recorded, dead-lettered: ` +
                 `${[...new Set(failures.map(x => x.reason))].join("; ")}`);
             await DbQueries.deadLetterRequests(this.db, failures);
         }
@@ -377,8 +458,8 @@ export class SyncManager {
         const response = await this.api.duplicateReportSave(requests.map(x => x.payload));
         const { stored, failed } = duplicateReportOutcomes(requests, response.results);
         if (failed.length) {
-            console.warn(
-                `[sync] ${failed.length}/${requests.length} duplicate report(s) not recorded, dead-lettered: ` +
+            log.warn("sync",
+                `${failed.length}/${requests.length} duplicate report(s) not recorded, dead-lettered: ` +
                 `${[...new Set(failed.map(x => x.reason))].join("; ")}`);
         }
         await DbQueries.applyDuplicateReportOutcomes(this.db, this.userId, requests, stored, failed);
@@ -399,6 +480,7 @@ export class SyncManager {
             return;
         }
         // Stamped before the fetch, so a check that fails waits out the interval instead of re-running every sync.
+        this.throwIfStopped();
         await AsyncStorage.setItem(STORAGE_KEYS.SONG_RECONCILE_AT, String(now));
 
         try {
@@ -417,11 +499,13 @@ export class SyncManager {
 
             const { purge, misses, implausible } = songsGoneFromServer(checkedSongIds, returnedSongIds, pending);
             const { purged, filesInUse } = await withTransaction(this.db, async (tx) => {
+                this.throwIfStopped();
                 const purged = await DbQueries.purgeSongs(tx, purge);
                 await DbQueries.backfillSongFields(tx, returnedSongs);
                 return { purged, filesInUse: await DbQueries.fileHashesInUse(tx, purged.map(x => x.fileHash)) };
             });
             const state: SongReconcileState = { host, userId: this.userId, misses };
+            this.throwIfStopped();
             await AsyncStorage.setItem(STORAGE_KEYS.SONG_RECONCILE_STATE, JSON.stringify(state));
             // Only a full check has seen every held song.
             if (!pending.length) {
@@ -432,16 +516,19 @@ export class SyncManager {
                 await Downloader.deleteLocalSongFiles(song);
             }
             if (implausible) {
-                console.warn(
-                    `[sync] The server has none of ${implausible}/${checkedSongIds.length} local songs. That looks like ` +
+                log.warn("sync",
+                    `The server has none of ${implausible}/${checkedSongIds.length} local songs. That looks like ` +
                     "a different or broken server, not deletions, so nothing was removed.");
             } else if (purged.length || misses.length) {
-                console.warn(
-                    `[sync] ${purged.length} local song(s) no longer exist on the server and were removed; ` +
+                log.warn("sync",
+                    `${purged.length} local song(s) no longer exist on the server and were removed; ` +
                     `${misses.length} more are missing and go in an hour if still gone.`);
             }
         } catch (e) {
-            console.warn(`[sync] Checking local songs against the server failed with ${statusOfFailure(e)}; nothing removed.`, e);
+            if (e instanceof SyncStoppedError) {
+                throw e;
+            }
+            log.warn("sync", `Checking local songs against the server failed with ${statusOfFailure(e)}; nothing removed.`, e);
         }
     }
 
@@ -463,9 +550,9 @@ export class SyncManager {
             this.listenStatsAttempt = { at: now, ok: false };
             const statusCode = statusOfFailure(e);
             if (statusCode == HttpStatusCode.NotFound) {
-                console.log("[sync] This server has no listen stats yet (404); showing the last synced ones.");
+                log.info("sync", "This server has no listen stats yet (404); showing the last synced ones.");
             } else {
-                console.warn(`[sync] Refreshing listen stats failed with ${statusCode}; showing the last synced ones.`, e);
+                log.warn("sync", `Refreshing listen stats failed with ${statusCode}; showing the last synced ones.`, e);
             }
         }
     }
@@ -524,7 +611,7 @@ export class SyncManager {
                 syncStartTime.getTime());
             const duplicateReportFeed = await this.fetchDuplicateReports(duplicateReportStart.cursor);
             if (duplicateReportFeed?.stalled) {
-                console.error("[sync] The duplicate-reports feed repeated a page; stopped paging it, and its key stays put.");
+                log.error("sync", "The duplicate-reports feed repeated a page; stopped paging it, and its key stays put.");
             }
 
             // Decide which playlists changed (local read) and fetch just those.
@@ -539,7 +626,7 @@ export class SyncManager {
                 { afterDate: oldUser != undefined ? oldUser.version.toISOString() : FEED_START },
                 cursor => this.api.userSongGetAll(cursor));
             if (userSongFeed.stalled) {
-                console.error("[sync] The user-songs feed repeated a page; stopped paging it, and the user version stays put.");
+                log.error("sync", "The user-songs feed repeated a page; stopped paging it, and the user version stays put.");
             }
 
             // Consecutive pages can OVERLAP, so the concatenation above can hold the same user song twice: the
@@ -577,7 +664,7 @@ export class SyncManager {
                 const localSongIdSet = new Set(localSongIds);
                 const songFeed = await pageFeed(songFeedFrom, cursor => this.api.songGetChanged(cursor));
                 if (songFeed.stalled) {
-                    console.error("[sync] The changed-songs feed repeated a page; stopped paging it for this sync.");
+                    log.error("sync", "The changed-songs feed repeated a page; stopped paging it for this sync.");
                 }
                 // Only refresh songs we hold locally; brand-new ones are handled by the fetch above.
                 fetchedChangedSongs.push(...songFeed.items.filter(changed => localSongIdSet.has(changed.songId)));
@@ -615,6 +702,9 @@ export class SyncManager {
             // withTransaction, not db.transaction(): on the sync drivers the latter commits before an async body runs,
             // so none of this used to roll back (see transaction.ts).
             await withTransaction(this.db, async (tx) => {
+                // First, inside the transaction: the account-change clear runs in one too, so this either finished
+                // before it began or sees that its account logged out (see stopAll).
+                this.throwIfStopped();
                 await DbQueries.updateTags(tx, tags);
 
                 await DbQueries.removeOldPlaylists(tx, accessiblePlaylists.map(x => x.playlistId));
@@ -722,6 +812,13 @@ export class SyncManager {
             for (const staleSong of staleSongs) {
                 await Downloader.deleteLocalSongFiles(staleSong);
             }
+            // A new song's file can already be on disk: the local DB was rebuilt next to a full music folder, or another
+            // song shares its audio. Record it now, not on the next launch (ShuffullApp#56). Never throws.
+            if (newSongIds.length) {
+                await Downloader.reconcileShared();
+            }
+            // The cursor describes the song cache, which an account change resets (see stopAll).
+            this.throwIfStopped();
             if (nextSongKey != undefined) {
                 // The key first: until the cursor matches it, songFeedStart ignores it and pages from the date alone.
                 await AsyncStorage.setItem(STORAGE_KEYS.SONG_SYNC_KEY, JSON.stringify(nextSongKey));
@@ -742,6 +839,9 @@ export class SyncManager {
 
             return HttpStatusCode.Ok;
         } catch (e) {
+            if (e instanceof SyncStoppedError) {
+                throw e;
+            }
             if (e instanceof ApiStatusFailureError || axios.isAxiosError(e)) {
                 return statusOfFailure(e);
             }
@@ -751,7 +851,7 @@ export class SyncManager {
             // logs as a status number, so the sync silently failed every 10s forever and the only symptom was
             // an empty library. Log the actual error — it is the difference between a diagnosable bug and a
             // mystery on every platform.
-            console.error("Overall sync failed:", e);
+            log.error("sync", "Overall sync failed:", e);
             return HttpStatusCode.InternalServerError;
         }
     }

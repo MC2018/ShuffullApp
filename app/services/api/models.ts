@@ -233,24 +233,43 @@ export const SongDuplicateReportKeysSchema = z.object({
     reports: z.object({ version: z.string(), reportId: z.string() }).array(),
 });
 
-// POST /api/v1/songs/retag-stale?limit=N -> one bounded batch of the library re-tag.
-export interface RetagStaleResponse {
-    enriched: number;
-    failed: number;
-    remaining: number;
-    strongModel: string | null;
+// POST /api/v1/songs/retag-stale?limit=N -> one bounded batch of the library re-tag. Parsed rather than cast: the
+// curator screen loops on `remaining`, and a renamed field would have arrived as undefined.
+export const RetagStaleResponseSchema = z.object({
+    enriched: z.number(),
+    failed: z.number(),
+    remaining: z.number(),
+    strongModel: z.string().nullable(),
+});
+export type RetagStaleResponse = z.infer<typeof RetagStaleResponseSchema>;
+
+/** What the app sends in `PUT /api/v1/devices/{deviceId}` (Shuffull#132). */
+export interface DeviceCheckInBody {
+    name: string;
+    platform: string;
 }
 
-// POST /api/v1/songs/retag  body: string[] (song ids) -> per-song outcome (targeted, multi-id).
-export type SongRetagOutcome = "enriched" | "skipped" | "failed";
-export interface SongRetagResult {
-    songId: string;
-    outcome: SongRetagOutcome;
-    error: string | null;
-}
-export interface RetagResponse {
-    results: SongRetagResult[];
-}
+// PUT /api/v1/devices/{deviceId} (Shuffull#132): the caller's row for this install, as the check-in left it.
+export const UserDeviceSchema = z.object({
+    deviceId: z.string(),
+    name: z.string(),
+    platform: z.string().nullable(),
+    createdAt: z.coerce.date(),
+    lastSeenAt: z.coerce.date(),
+});
+export type UserDevice = z.infer<typeof UserDeviceSchema>;
+
+// POST /api/v1/songs/retag  body: { items } -> per-song outcome (targeted, multi-id). Parsed rather than cast, like the
+// Keep response below. Outcome stays a string ("enriched" | "skipped" | "failed" today) so a new outcome can't fail the
+// parse; only "failed" is reported (summarizeRetagFailures).
+export const RetagResponseSchema = z.object({
+    results: z.array(z.object({
+        songId: z.string(),
+        outcome: z.string(),
+        error: z.string().nullish(),
+    })),
+});
+export type RetagResponse = z.infer<typeof RetagResponseSchema>;
 // POST /api/v1/songs/keep  body: { songIds } -> per-song outcome. Any signed-in user; records the Keep (clears
 // the server's Exploratory) with no AI. Parsed rather than cast: a 200 with some other body (a proxy page) must
 // fail the call and be retried, not read as "no song was kept". Outcome stays a string ("kept" | "failed" today)
@@ -356,4 +375,79 @@ export type Recap = z.infer<typeof RecapSchema>;
 export interface SongRetagWireItem {
     songId: string;
     model: "weak" | "strong";
+}
+
+// GET /api/v1/capabilities -> the optional features this server has set up, read from its config. A flag an older
+// server doesn't send reads as false, so the feature stays hidden.
+export const CapabilitiesSchema = z.object({
+    songRequests: z.boolean().default(false),
+});
+export type Capabilities = z.infer<typeof CapabilitiesSchema>;
+
+// GET /api/v1/song-requests/search?q=&limit= -> songs the user can request (ShuffullApp#107). inLibrary: the server
+// already has it, so a request completes at once. alreadyRequested: the caller has an open request for it. songId: the
+// library song, when inLibrary. inUserLibrary: the caller already has it, so it plays without a request (Shuffull#117).
+// A server older than that sends neither, and every library result is requested as before.
+export const SongRequestSearchResultSchema = z.object({
+    externalSongId: z.string(),
+    title: z.string(),
+    artists: z.array(z.string()),
+    album: z.string().nullable(),
+    durationSeconds: z.number().nullable(),
+    thumbnailUrl: z.string().nullable(),
+    isExplicit: z.boolean(),
+    inLibrary: z.boolean(),
+    alreadyRequested: z.boolean(),
+    songId: z.string().nullable().default(null),
+    inUserLibrary: z.boolean().default(false),
+});
+export const SongRequestSearchResponseSchema = SongRequestSearchResultSchema.array();
+export type SongRequestSearchResult = z.infer<typeof SongRequestSearchResultSchema>;
+
+// One of the caller's song requests: GET /song-requests lists them newest first, and POST /song-requests and
+// DELETE /song-requests/{id} each answer with the one they changed. status is a SongRequestStatus int, kept as a plain
+// number so a status a newer server adds still parses (describeSongRequest shows it as unknown). songId is set once
+// it is Completed.
+export const SongRequestSchema = z.object({
+    songRequestId: z.string(),
+    externalSongId: z.string(),
+    title: z.string(),
+    artists: z.array(z.string()),
+    durationSeconds: z.number().nullable(),
+    thumbnailUrl: z.string().nullable(),
+    status: z.number().int(),
+    failureReason: z.string().nullable(),
+    songId: z.string().nullable(),
+    targetPlaylistName: z.string(),
+    createdAt: z.coerce.date(),
+    updatedAt: z.coerce.date(),
+});
+export const SongRequestListSchema = SongRequestSchema.array();
+export type SongRequest = z.infer<typeof SongRequestSchema>;
+
+// GET /api/v1/songs/deleted?before= -> the caller's deleted songs, newest first (ShuffullApp#59), read from the
+// server's song tombstones. artistNames and playlistName are null on songs deleted before the server recorded them.
+// externalSongId is the YouTube id, when the song came from YouTube. nextBefore is null on the last page.
+export const DeletedSongSchema = z.object({
+    songId: z.string(),
+    name: z.string(),
+    artistNames: z.string().nullable(),
+    externalSongId: z.string().nullable(),
+    playlistName: z.string().nullable(),
+    deletedAt: z.coerce.date(),
+});
+export const DeletedSongsPageSchema = z.object({
+    songs: DeletedSongSchema.array(),
+    nextBefore: z.string().nullable(),
+});
+export type DeletedSong = z.infer<typeof DeletedSongSchema>;
+export type DeletedSongsPage = z.infer<typeof DeletedSongsPageSchema>;
+
+/** The body of POST /api/v1/song-requests: the song's source id, plus what the user saw, for display. */
+export interface CreateSongRequestPayload {
+    externalSongId: string;
+    title: string;
+    artists: string[];
+    durationSeconds: number | null;
+    thumbnailUrl: string | null;
 }

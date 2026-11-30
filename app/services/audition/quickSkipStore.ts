@@ -1,6 +1,7 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { STORAGE_KEYS } from "@/app/constants/storageKeys";
 import { parseQuickSkips } from "@/app/tools/auditionSession";
+import { log } from "@/app/tools/log";
 
 // Each audition mix's quick-skipped songs live on the device, never in the DB (ShuffullApp#177), so leaving the deck
 // and coming back still deals them last. Per user, since one device can log in as several. Kept apart from
@@ -15,7 +16,7 @@ let writes: Promise<void> = Promise.resolve();
 function queue(key: string, songIds: string[]) {
     writes = writes
         .then(() => songIds.length > 0 ? AsyncStorage.setItem(key, JSON.stringify(songIds)) : AsyncStorage.removeItem(key))
-        .catch(e => console.warn("[audition] could not save quick skips", e));
+        .catch(e => log.warn("audition", "could not save quick skips", e));
 }
 
 /** Replaces the mix's list. An empty list removes it. */
@@ -35,7 +36,7 @@ export async function loadQuickSkips(userId: string, playlistId: string): Promis
         return parseQuickSkips(await AsyncStorage.getItem(quickSkipsKey(userId, playlistId)));
     } catch (e) {
         // Without the list the skipped songs just come back in their old place.
-        console.warn("[audition] could not read quick skips", e);
+        log.warn("audition", "could not read quick skips", e);
         return [];
     }
 }

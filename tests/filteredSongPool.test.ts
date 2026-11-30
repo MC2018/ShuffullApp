@@ -14,7 +14,7 @@ const USER = "u";
  * Runs the real SQL against an in-memory better-sqlite3, so the json_each/whitelist logic is genuinely
  * exercised rather than mocked.
  */
-function makeDb(): GenericDb {
+function makeDb(): { db: GenericDb; sqlite: Database.Database } {
     const sqlite = new Database(":memory:");
     sqlite.exec(`
         CREATE TABLE songs (
@@ -80,12 +80,14 @@ function makeDb(): GenericDb {
             ('ps1','pl-a','s1'), ('ps2','pl-a','s2'), ('ps3','pl-b','s3');
         INSERT INTO downloaded_songs (downloaded_song_id, song_id) VALUES ('d1','s2');
     `);
-    return drizzle(sqlite) as unknown as GenericDb;
+    // `sqlite` too, for seeding rows with raw SQL.
+    return { db: drizzle(sqlite) as unknown as GenericDb, sqlite };
 }
 
 describe("scoped next-song pool", () => {
     let db: GenericDb;
-    beforeEach(() => { db = makeDb(); });
+    let sqlite: Database.Database;
+    beforeEach(() => { ({ db, sqlite } = makeDb()); });
 
     it("a playlist scope returns that playlist's songs, so playback can continue", async () => {
         const filters = new SongFilters();
@@ -105,7 +107,7 @@ describe("scoped next-song pool", () => {
 
     it("a disliked song is never picked as the next song", async () => {
         // like_status 3 = Dislike.
-        (db as any).$client.exec(`
+        sqlite.exec(`
             INSERT INTO user_songs (user_id, song_id, last_played, version, like_status)
             VALUES ('u','s1',0,0,3)`);
 
@@ -133,7 +135,7 @@ describe("scoped next-song pool", () => {
     // ShuffullApp#219: a duplicate the user hid leaves the shuffle at once, for that user only, and comes back on undo.
     describe("songs hidden as duplicates", () => {
         function hide(reportId: string, hiddenSongId: string, status: string, userId = USER) {
-            (db as any).$client.exec(`
+            (db as unknown as { $client: { exec(sql: string): void } }).$client.exec(`
                 INSERT INTO song_duplicate_reports (report_id, user_id, song_id, other_song_id, kind, preferred_song_id,
                     hidden_song_id, status, created_at)
                 VALUES ('${reportId}','${userId}','${hiddenSongId}','s3','duplicate',NULL,'${hiddenSongId}','${status}',0)`);
@@ -196,7 +198,7 @@ describe("scoped next-song pool", () => {
         const MIN_VALUE = -62135629200000; // C# DateTime.MinValue as ms since epoch — the server's "never".
 
         it("plays only never-played songs (no user_songs row counts as never)", async () => {
-            (db as any).$client.exec(played("s1", 1750000000000));
+            sqlite.exec(played("s1", 1750000000000));
 
             const filters = new SongFilters();
             filters.setSoleFilter(SongFilterType.Playlist, ["pl-a"]);
@@ -207,8 +209,8 @@ describe("scoped next-song pool", () => {
         });
 
         it("treats a DateTime.MinValue seed as never played, not as played long ago", async () => {
-            (db as any).$client.exec(played("s1", 1750000000000));
-            (db as any).$client.exec(played("s2", MIN_VALUE));
+            sqlite.exec(played("s1", 1750000000000));
+            sqlite.exec(played("s2", MIN_VALUE));
 
             const filters = new SongFilters();
             filters.setSoleFilter(SongFilterType.Playlist, ["pl-a"]);
@@ -219,7 +221,7 @@ describe("scoped next-song pool", () => {
         });
 
         it("leaves an ordinary playlist alone — everything stays in the pool", async () => {
-            (db as any).$client.exec(played("s1", 1750000000000));
+            sqlite.exec(played("s1", 1750000000000));
 
             const filters = new SongFilters();
             filters.setSoleFilter(SongFilterType.Playlist, ["pl-a"]);
@@ -229,8 +231,8 @@ describe("scoped next-song pool", () => {
         });
 
         it("falls back to the whole playlist once the cohort is fully heard, rather than stalling playback", async () => {
-            (db as any).$client.exec(played("s1", 1750000000000));
-            (db as any).$client.exec(played("s2", 1750000001000));
+            sqlite.exec(played("s1", 1750000000000));
+            sqlite.exec(played("s2", 1750000001000));
 
             const filters = new SongFilters();
             filters.setSoleFilter(SongFilterType.Playlist, ["pl-a"]);
@@ -258,7 +260,7 @@ describe("scoped next-song pool", () => {
     describe("heaviness band", () => {
         beforeEach(() => {
             // s1..s3 from makeDb have no heaviness; these two are the only rated songs.
-            (db as any).$client.exec(`
+            sqlite.exec(`
                 INSERT INTO songs (song_id, file_extension, file_hash, name, heaviness) VALUES
                     ('e5','mp3','h5','Heaviness Five',5),
                     ('e9','mp3','h9','Heaviness Nine',9)`);
@@ -304,7 +306,7 @@ describe("scoped next-song pool", () => {
      */
     describe("audition songs outside their cohort", () => {
         beforeEach(() => {
-            (db as any).$client.exec(`
+            sqlite.exec(`
                 INSERT INTO songs (song_id, file_extension, file_hash, name, exploratory, heaviness)
                     VALUES ('x1','mp3','hx','Audition Track',1,5);
                 INSERT INTO playlist_songs (playlist_song_id, playlist_id, song_id) VALUES ('psx','pl-x','x1');

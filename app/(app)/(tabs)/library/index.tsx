@@ -15,6 +15,10 @@ import { useDownloadStatusView } from "@/app/components/downloading/useDownloadS
 import { describeDownloadsRow } from "@/app/tools/downloadStatus";
 import { describeMaybeDropRow } from "@/app/tools/listenStats";
 import { showAlert } from "@/app/tools/dialog";
+import { useSongRequestsEnabled } from "@/app/services/song-requests/capability";
+import { useSongRequests } from "@/app/services/song-requests/useSongRequests";
+import SongRequestStatusList from "@/app/components/song-requests/SongRequestStatusList";
+import { log } from "@/app/tools/log";
 
 export default function LibraryScreen() {
     const [playlists, setPlaylists] = React.useState<Playlist[]>([]);
@@ -24,6 +28,7 @@ export default function LibraryScreen() {
     const userId = useCurrentUser();
     const db = useDb();
     const theme = useTheme();
+    const songRequests = useSongRequestsEnabled();
     // The Downloads row doubles as the ambient "is anything downloading?" indicator, so it tracks the
     // Downloader live instead of saying "Saved offline" forever.
     const { status: downloadStatus, currentName: downloadingName } = useDownloadStatusView();
@@ -32,7 +37,7 @@ export default function LibraryScreen() {
         setDownloadedCount(await DbQueries.countDownloadedSongs(db));
     }, [db]);
     React.useEffect(() => {
-        loadDownloadedCount();
+        loadDownloadedCount().catch((e) => log.warn("library", "Counting downloaded songs failed.", e));
     }, [loadDownloadedCount, downloadStatus.completedCount]);
 
     const loadPlaylists = useCallback(async () => {
@@ -72,11 +77,11 @@ export default function LibraryScreen() {
     // Reload playlists + jams on focus so a newly created/deleted one shows up immediately.
     useFocusEffect(
         useCallback(() => {
-            loadPlaylists();
-            loadJams();
-            loadRole();
-            loadDownloadedCount();
-            loadMaybeDrop();
+            loadPlaylists().catch((e) => log.warn("library", "Loading playlists failed.", e));
+            loadJams().catch((e) => log.warn("library", "Loading genre jams failed.", e));
+            loadRole().catch((e) => log.warn("library", "Loading the user's role failed.", e));
+            loadDownloadedCount().catch((e) => log.warn("library", "Counting downloaded songs failed.", e));
+            loadMaybeDrop().catch((e) => log.warn("library", "Loading maybe-drop songs failed.", e));
         }, [loadPlaylists, loadJams, loadRole, loadDownloadedCount, loadMaybeDrop]),
     );
 
@@ -88,7 +93,7 @@ export default function LibraryScreen() {
                 style: "destructive",
                 onPress: async () => {
                     await DbQueries.deleteGenreJam(db, userId, jam.genreJamId);
-                    loadJams();
+                    loadJams().catch((e) => log.warn("library", "Loading genre jams failed.", e));
                 },
             },
         ]);
@@ -145,6 +150,17 @@ export default function LibraryScreen() {
                         }
                         right={chevron}
                     />
+                    <ListRow
+                        title="Deleted songs"
+                        subtitle="Look up songs you deleted"
+                        onPress={() => router.push("/library/deleted")}
+                        left={
+                            <View style={{ width: 48, height: 48, borderRadius: theme.radius.md, backgroundColor: theme.color.surfaceAlt, alignItems: "center", justifyContent: "center" }}>
+                                <Ionicons name="trash-outline" size={22} color={theme.color.textMuted} />
+                            </View>
+                        }
+                        right={chevron}
+                    />
                     {isCurator && (
                         <ListRow
                             title="Curator tools"
@@ -188,6 +204,8 @@ export default function LibraryScreen() {
                             />
                         ))
                     )}
+
+                    {songRequests ? <RequestsSection /> : null}
 
                     {(() => {
                         // Audition cohorts get their own section, newest first — the weekly triage inbox —
@@ -262,5 +280,19 @@ export default function LibraryScreen() {
             </View>
             <PlayerBar />
         </Screen>
+    );
+}
+
+// The user's latest song requests and their status (ShuffullApp#107), above the Audition section that holds the weekly
+// requests playlists they land in. Mounted only when the server offers song requests, so nothing polls otherwise.
+function RequestsSection() {
+    const theme = useTheme();
+    const requests = useSongRequests();
+    return (
+        <>
+            <Divider style={{ marginVertical: theme.space.sm }} />
+            <SectionHeader title="Requests" actionLabel="Find a song" onAction={() => router.push("/song-requests")} />
+            <SongRequestStatusList view={requests} limit={5} emptyText="Nothing requested yet." />
+        </>
     );
 }

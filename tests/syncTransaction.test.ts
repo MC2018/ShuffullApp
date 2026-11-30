@@ -16,8 +16,9 @@ import { getGenreJams, saveGenreJam } from "@/app/services/db/queries/genreJam";
 import { ChangedSongKeysSchema, ChangedSongPageSchema, SongListResponseSchema, type FeedKey, type GenreJam } from "@/app/services/api/models";
 
 const storage = new Map<string, string>();
+const { reconcileShared } = vi.hoisted(() => ({ reconcileShared: vi.fn(async () => {}) }));
 vi.mock("@/app/tools", () => import("@/app/tools/pure"));
-vi.mock("@/app/services/downloader/Downloader", () => ({ Downloader: { deleteLocalSongFiles: async () => {} } }));
+vi.mock("@/app/services/downloader/Downloader", () => ({ Downloader: { deleteLocalSongFiles: async () => {}, reconcileShared } }));
 vi.mock("@react-native-async-storage/async-storage", () => ({
     default: {
         getItem: async (key: string) => storage.get(key) ?? null,
@@ -84,6 +85,7 @@ function makeApi(changedS1: object) {
         userGet: vi.fn(async () => ({ userId: USER, username: "max", version: NEW_VERSION, isCurator: false })),
         tagGetAll: vi.fn(async () => []),
         genreJamGetAll: vi.fn(async (): Promise<GenreJam[]> => []),
+        duplicateReportGetMine: vi.fn(async () => ({ items: [], keys: [] as FeedKey[], endOfList: true })),
         playlistGetAll: vi.fn(async () => [{ playlistId: "p1", version: NEW_VERSION }]),
         playlistGetList: vi.fn(async () => [{
             playlistId: "p1", userId: USER, name: "Renamed", percentUntilReplayable: 0.5,
@@ -117,6 +119,7 @@ function makeHookApi(list: unknown, changed?: unknown) {
         userGet: vi.fn(async () => ({ userId: USER, username: "max", version: NEW_VERSION, isCurator: false })),
         tagGetAll: vi.fn(async () => []),
         genreJamGetAll: vi.fn(async (): Promise<GenreJam[]> => []),
+        duplicateReportGetMine: vi.fn(async () => ({ items: [], keys: [] as FeedKey[], endOfList: true })),
         playlistGetAll: vi.fn(async () => [{ playlistId: "p1", version: NEW_VERSION }]),
         playlistGetList: vi.fn(async () => [{
             playlistId: "p1", userId: USER, name: "Audition", percentUntilReplayable: 0.5,
@@ -240,6 +243,96 @@ describe("overallSync: the write phase is all-or-nothing", () => {
         expect(after.playlistSongs.map(x => x.songId)).toEqual(["s1", "s2"]);
         expect(storage.get("SONG_SYNC_CURSOR")).toBe(NEW_VERSION.toISOString());
         expect(JSON.parse(storage.get("SONG_SYNC_KEY")!)).toEqual({ version: NEW_VERSION.toISOString(), songId: "s1" });
+    });
+
+    it("matches downloads to disk after committing new songs, and not when the write failed (ShuffullApp#56)", async () => {
+        reconcileShared.mockClear();
+        await makeManager(db, makeApi({ ...apiSong("s1", "Changed", "hash-s1-v2"), name: null })).overallSync();
+        expect(reconcileShared).not.toHaveBeenCalled();
+
+        // s2 is new to the device: its file may already be in the music folder.
+        expect(await makeManager(db, makeApi(apiSong("s1", "Changed", "hash-s1-v2"))).overallSync()).toBe(200);
+        expect(reconcileShared).toHaveBeenCalledTimes(1);
+    });
+});
+
+describe("SyncManager.stopAll: an account change stops the old account's sync (ShuffullApp#193)", () => {
+    let db: GenericDb;
+    let syncError: ReturnType<typeof vi.fn<(...args: unknown[]) => void>>;
+
+    beforeEach(async () => {
+        db = makeDb();
+        await seed(db);
+        storage.clear();
+        storage.set("SONG_SYNC_CURSOR", CURSOR);
+        syncError = vi.fn<(...args: unknown[]) => void>();
+        vi.spyOn(console, "error").mockImplementation(syncError);
+        vi.spyOn(console, "info").mockImplementation(() => {});
+        vi.spyOn(console, "warn").mockImplementation(() => {});
+    });
+
+    afterEach(() => vi.restoreAllMocks());
+
+    // A sync for the old account held on its last fetch before the write phase, as a slow network would hold it while
+    // the user logs in as someone else.
+    async function startHeldSync() {
+        const api = makeApi(apiSong("s1", "Changed", "hash-s1-v2"));
+        const realChanged = api.songGetChanged.getMockImplementation()!;
+        let release!: () => void;
+        const gate = new Promise<void>(resolve => { release = resolve; });
+        let reached!: () => void;
+        const held = new Promise<void>(resolve => { reached = resolve; });
+        api.songGetChanged.mockImplementation(async () => {
+            reached();
+            await gate;
+            return await realChanged();
+        });
+        const manager = makeManager(db, api) as unknown as { sync(): Promise<void> };
+        const running = manager.sync();
+        await held;
+        return { running, release };
+    }
+
+    it("without a stop, the held sync writes once it resumes", async () => {
+        // The control: shows the held sync really would write, so the tests below prove the stop prevented it.
+        const { running, release } = await startHeldSync();
+        release();
+        await running;
+
+        expect((await snapshot(db)).user[0].version).toEqual(NEW_VERSION);
+    });
+
+    it("waits for the running sync, which stops before writing anything", async () => {
+        const { running, release } = await startHeldSync();
+        const before = await snapshot(db);
+
+        const stopped = SyncManager.stopAll(60_000);
+        release();
+
+        expect(await stopped).toBe(true);
+        await running;
+        expect(await snapshot(db)).toEqual(before);
+        expect(storage.get("SONG_SYNC_CURSOR")).toBe(CURSOR);
+        expect(storage.has("SONG_SYNC_KEY")).toBe(false);
+        // A stop is not a failure: nothing logged as one.
+        expect(syncError).not.toHaveBeenCalled();
+    });
+
+    it("gives up waiting after its timeout, and the sync still writes nothing when it resumes later", async () => {
+        const { running, release } = await startHeldSync();
+        const before = await snapshot(db);
+
+        expect(await SyncManager.stopAll(1)).toBe(false);
+        release();
+        await running;
+
+        expect(await snapshot(db)).toEqual(before);
+        expect(storage.get("SONG_SYNC_CURSOR")).toBe(CURSOR);
+        expect(syncError).not.toHaveBeenCalled();
+    });
+
+    it("resolves at once when no sync is running", async () => {
+        expect(await SyncManager.stopAll(60_000)).toBe(true);
     });
 });
 

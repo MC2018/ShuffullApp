@@ -6,9 +6,12 @@ import { z } from "zod";
 import { ApiClient } from "@/app/services/api/ApiClient";
 import {
     AuthenticateResponseSchema,
+    CapabilitiesSchema,
     ChangedSongKeysSchema,
     ChangedSongPageSchema,
     CreatePlaylistResponseSchema,
+    DeletedSongSchema,
+    DeletedSongsPageSchema,
     GenreJamFiltersSchema,
     GenreJamListResponseSchema,
     GenreJamSchema,
@@ -19,25 +22,32 @@ import {
     RecapSchema,
     RecordListensResponseSchema,
     ReportDuplicatesResponseSchema,
-    RetagResponse,
+    RetagResponseSchema,
     RetagStaleResponse,
+    RetagStaleResponseSchema,
     SaveGenreJamResponseSchema,
     SongDuplicateReportPageSchema,
     SongDuplicateReportSchema,
     SongListResponseSchema,
+    SongRequestListSchema,
+    SongRequestSchema,
+    SongRequestSearchResponseSchema,
+    SongRequestSearchResultSchema,
     TagListResponseSchema,
     TagSchema,
     UserResponseSchema,
+    UserDeviceSchema,
     UserSchema,
     UserSongKeysSchema,
     UserSongPageSchema,
 } from "@/app/services/api/models";
 import { TagType } from "@/app/services/db/schema";
-import { LikeStatus, RequestType } from "@/app/enums";
+import { LikeStatus, RequestType, SongRequestStatus } from "@/app/enums";
 import { RecordListenPayload, ReportDuplicatePayload, SaveGenreJamPayload, UpdateSongLastPlayedRequest } from "@/app/services/db/models";
 import { duplicateReportOutcomes, failedKeeps, failedListens, summarizeRetagFailures } from "@/app/services/sync-manager/syncLogic";
 import { finishedListen } from "@/app/tools/listens";
 import { statsStartedLine } from "@/app/tools/recap";
+import { describeSongRequest, toCreateSongRequest } from "@/app/tools/songRequests";
 
 /**
  * The app's API parsing against what the Shuffull API actually sends. The files in tests/contracts/shuffull-api
@@ -50,6 +60,22 @@ import { statsStartedLine } from "@/app/tools/recap";
  */
 const golden = (name: string): unknown =>
     JSON.parse(readFileSync(path.resolve(__dirname, "contracts/shuffull-api", `${name}.json`), "utf8"));
+
+const originalAdapter = axios.defaults.adapter;
+afterEach(() => { axios.defaults.adapter = originalAdapter; });
+
+/**
+ * A client whose every call answers 200 with `data`, and the requests it sent. It stubs axios's default adapter, so
+ * call it before making the client; the file-level afterEach puts the real adapter back.
+ */
+function stubbedClient(data: unknown = {}) {
+    const sent: InternalAxiosRequestConfig[] = [];
+    axios.defaults.adapter = async (config) => {
+        sent.push(config);
+        return { data, status: 200, statusText: "OK", headers: {}, config };
+    };
+    return { api: new ApiClient("http://api", "t"), sent };
+}
 
 /** The fields a row schema reads that the API's row doesn't send. */
 function unsentFields(schema: z.AnyZodObject | z.ZodEffects<z.AnyZodObject, unknown, unknown>, row: object): string[] {
@@ -270,8 +296,8 @@ describe("API contract: keep and retag outcomes (shuffull-workspace#5)", () => {
     });
 
     it("POST /songs/retag: outcomes are the strings the app branches on, and failures carry their reason", () => {
-        // ApiClient.songRetag casts rather than parses, so the outcome strings are checked here.
-        const { results } = golden("songs-retag") as RetagResponse;
+        // ApiClient.songRetag parses with this schema, which keeps the outcome a plain string; the strings are checked here.
+        const { results } = RetagResponseSchema.parse(golden("songs-retag"));
 
         expect(results.map(r => r.outcome)).toEqual(["enriched", "skipped", "failed"]);
         expect(summarizeRetagFailures(results)).toEqual({
@@ -280,11 +306,12 @@ describe("API contract: keep and retag outcomes (shuffull-workspace#5)", () => {
         });
     });
 
-    it("POST /songs/retag-stale sends every field of the response the app casts to", () => {
-        // ApiClient.songRetagStale casts rather than parses, so a renamed field would arrive as undefined.
+    it("POST /songs/retag-stale sends every field of the response the app reads", () => {
+        const raw = golden("songs-retag-stale");
         const expected: RetagStaleResponse = { enriched: 3, failed: 1, remaining: 120, strongModel: "gpt-5.6-terra" };
 
-        expect(golden("songs-retag-stale")).toStrictEqual(expected);
+        expect(RetagStaleResponseSchema.parse(raw)).toStrictEqual(expected);
+        expect(raw).toStrictEqual(expected);
     });
 });
 
@@ -355,6 +382,7 @@ describe("API contract: the listen log (ShuffullApp#57)", () => {
             context: "playlist",
             playlistId: "playlist-1",
             platform: "android",
+            deviceId: "device-1",
         }, Date.parse("2026-10-01T12:38:30.123Z"), 201.5, "finished");
 
         expect(Object.keys(sent).sort()).toEqual(Object.keys(full).sort());
@@ -363,6 +391,33 @@ describe("API contract: the listen log (ShuffullApp#57)", () => {
             .toEqual({ ...full, startedAt: undefined, endedAt: undefined });
         expect(Date.parse(sent.startedAt)).toBe(Date.parse(full.startedAt as string));
         expect(Date.parse(sent.endedAt)).toBe(Date.parse(full.endedAt as string));
+    });
+});
+
+describe("API contract: device check-in (ShuffullApp#58)", () => {
+    it("parses the device the API returns, which sends every field the app reads", () => {
+        const raw = golden("devices-checkin") as object;
+        const device = UserDeviceSchema.parse(raw);
+
+        expect(unsentFields(UserDeviceSchema, raw)).toEqual([]);
+        expect(device).toMatchObject({ deviceId: "device-1", name: "Pixel 8", platform: "android" });
+        expect(device.createdAt.toISOString()).toBe("2026-10-01T12:34:56.123Z");
+        expect(device.lastSeenAt.toISOString()).toBe("2026-10-02T08:00:00.000Z");
+    });
+
+    it("encodes a device id that isn't URL-safe", async () => {
+        const original = axios.defaults.adapter;
+        const sent: InternalAxiosRequestConfig[] = [];
+        axios.defaults.adapter = async (config) => {
+            sent.push(config);
+            return { data: golden("devices-checkin"), status: 200, statusText: "OK", headers: {}, config };
+        };
+        try {
+            await new ApiClient("http://api", "t").deviceCheckIn("a/b c", { name: "x", platform: "web" });
+        } finally {
+            axios.defaults.adapter = original;
+        }
+        expect(sent[0].url).toBe("/api/v1/devices/a%2Fb%20c");
     });
 });
 
@@ -375,19 +430,6 @@ describe("API contract: the listen log (ShuffullApp#57)", () => {
  * `{ listens }` envelope and the URL ApiClient puts them under.
  */
 describe("API contract: request bodies the app sends (shuffull-workspace#92)", () => {
-    const originalAdapter = axios.defaults.adapter;
-    afterEach(() => { axios.defaults.adapter = originalAdapter; });
-
-    /** A client whose every call answers 200 with `data`, and the requests it sent. Set before the client is made. */
-    function stubbedClient(data: unknown = {}) {
-        const sent: InternalAxiosRequestConfig[] = [];
-        axios.defaults.adapter = async (config) => {
-            sent.push(config);
-            return { data, status: 200, statusText: "OK", headers: {}, config };
-        };
-        return { api: new ApiClient("http://api", "t"), sent };
-    }
-
     /** The body as sent, without its null-valued keys: the API binds an optional field left out and one sent as null alike. */
     const body = (config: InternalAxiosRequestConfig) => withoutNulls(JSON.parse(config.data));
 
@@ -405,6 +447,8 @@ describe("API contract: request bodies the app sends (shuffull-workspace#92)", (
             call: api => api.userAuthenticate("listener", "hash-abc"), response: "users-authenticate" },
         { request: "users-authenticate-request", method: "post", url: "/api/v1/users",
             call: api => api.userCreate("listener", "hash-abc"), response: "users-authenticate" },
+        { request: "users-me-password-request", method: "post", url: "/api/v1/users/me/password",
+            call: api => api.userChangePassword("hash-abc", "hash-def"), response: "users-authenticate" },
         { request: "songs-list-request", method: "post", url: "/api/v1/songs/list",
             call: api => api.songGetList(["song-full", "song-sparse"]), response: "songs-list" },
         { request: "playlists-list-request", method: "post", url: "/api/v1/playlists/list",
@@ -430,6 +474,12 @@ describe("API contract: request bodies the app sends (shuffull-workspace#92)", (
         { request: "listens-request", method: "post", url: "/api/v1/listens",
             call: api => api.listenRecord((golden("listens-request") as { listens: RecordListenPayload[] }).listens),
             response: "listens" },
+        // The first search result is what the API's create golden was built from, so this is the search → Request path.
+        { request: "song-requests-create-request", method: "post", url: "/api/v1/song-requests",
+            call: api => api.songRequestCreate(toCreateSongRequest(SongRequestSearchResponseSchema.parse(golden("song-requests-search"))[0])),
+            response: "song-requests-create" },
+        { request: "devices-checkin-request", method: "put", url: "/api/v1/devices/device-1",
+            call: api => api.deviceCheckIn("device-1", { name: "Pixel 8", platform: "android" }), response: "devices-checkin" },
         // The outbox's payload carries the jam's id too; it goes in the URL, not the body.
         { request: "genre-jams-save-request", method: "put", url: "/api/v1/genre-jams/jam-loud",
             call: api => api.genreJamSave({
@@ -521,5 +571,89 @@ describe("API contract: listen stats (ShuffullApp#115)", () => {
             ["song-sparse", false, null],
         ]);
         expect(songs[0].lastPlayed.toISOString()).toBe("2026-10-01T12:34:56.123Z");
+    });
+});
+
+describe("API contract: song requests (ShuffullApp#107)", () => {
+    it("GET /capabilities: songRequests read as sent", async () => {
+        const raw = golden("capabilities") as object;
+        expect(unsentFields(CapabilitiesSchema, raw)).toEqual([]);
+
+        const { api, sent } = stubbedClient(raw);
+        expect(await api.capabilitiesGet()).toEqual({ songRequests: true });
+        expect([sent[0].method, sent[0].url]).toEqual(["get", "/api/v1/capabilities"]);
+    });
+
+    it("GET /song-requests/search: every field read, with the longer search timeout", async () => {
+        const raw = golden("song-requests-search") as object[];
+        for (const row of raw) {
+            expect(unsentFields(SongRequestSearchResultSchema, row)).toEqual([]);
+        }
+
+        const { api, sent } = stubbedClient(raw);
+        const results = await api.songRequestSearch("everybody", 15);
+
+        expect([sent[0].method, sent[0].url, sent[0].params]).toEqual(["get", "/api/v1/song-requests/search", { q: "everybody", limit: 15 }]);
+        expect(sent[0].timeout).toBeGreaterThan(10_000);
+        expect(results.map(r => [r.externalSongId, r.inLibrary, r.alreadyRequested, r.isExplicit, r.songId, r.inUserLibrary])).toEqual([
+            ["dQw4w9WgXcQ", true, false, false, "song-1", true],
+            ["fJ9rUzIMcZQ", true, false, false, "song-2", false],
+            ["9bZkp7q19f0", false, true, true, null, false],
+            ["kJQP7kiw5Fk", false, false, false, null, false],
+        ]);
+        expect(results[3]).toMatchObject({ artists: [], album: null, durationSeconds: null, thumbnailUrl: null });
+    });
+
+    it("GET /song-requests: every field read, the status and reason as the list shows them", async () => {
+        const raw = golden("song-requests") as object[];
+        for (const row of raw) {
+            expect(unsentFields(SongRequestSchema, row)).toEqual([]);
+        }
+
+        const { api, sent } = stubbedClient(raw);
+        const requests = await api.songRequestListMine();
+
+        expect([sent[0].method, sent[0].url]).toEqual(["get", "/api/v1/song-requests"]);
+        expect(requests.map(r => [r.songRequestId, r.status, describeSongRequest(r).label, r.songId])).toEqual([
+            ["request-2", SongRequestStatus.Failed, "Failed: Video unavailable", null],
+            ["request-1", SongRequestStatus.Completed, "Added", "song-full"],
+        ]);
+        expect(requests[1].targetPlaylistName).toBe("Requests · week of 2026-09-28");
+        expect(requests[1].createdAt.toISOString()).toBe("2026-10-01T12:34:56.123Z");
+        expect(SongRequestListSchema.parse(raw)).toEqual(requests);
+    });
+
+    it("POST /song-requests and DELETE /song-requests/{id} answer with the request they changed", async () => {
+        const raw = golden("song-requests-create") as object;
+        expect(unsentFields(SongRequestSchema, raw)).toEqual([]);
+
+        const { api, sent } = stubbedClient(raw);
+        const cancelled = await api.songRequestCancel("request-3");
+
+        expect([sent[0].method, sent[0].url]).toEqual(["delete", "/api/v1/song-requests/request-3"]);
+        expect(cancelled).toMatchObject({ songRequestId: "request-3", status: SongRequestStatus.Pending, artists: ["PSY"], durationSeconds: 252 });
+    });
+});
+
+describe("API contract: deleted songs (ShuffullApp#59)", () => {
+    it("GET /songs/deleted: every field read, nulls on an old record, the cursor passed back", async () => {
+        const raw = golden("songs-deleted") as { songs: object[]; nextBefore: string };
+        expect(unsentFields(DeletedSongsPageSchema, raw)).toEqual([]);
+        for (const row of raw.songs) {
+            expect(unsentFields(DeletedSongSchema, row)).toEqual([]);
+        }
+
+        const { api, sent } = stubbedClient(raw);
+        const first = await api.songGetDeleted();
+        await api.songGetDeleted(first.nextBefore ?? undefined);
+
+        expect([sent[0].method, sent[0].url, sent[0].params]).toEqual(["get", "/api/v1/songs/deleted", undefined]);
+        expect(sent[1].params).toEqual({ before: raw.nextBefore });
+        expect(first.songs.map(s => [s.songId, s.artistNames, s.externalSongId, s.playlistName])).toEqual([
+            ["song-full", "Billy Squier, Burnard", "dQw4w9WgXcQ", "Audition · week of Oct 20"],
+            ["song-sparse", null, null, null],
+        ]);
+        expect(first.songs[0].deletedAt).toBeInstanceOf(Date);
+        expect(first.songs[0].deletedAt.toISOString()).toBe("2026-10-02T08:00:00.000Z");
     });
 });

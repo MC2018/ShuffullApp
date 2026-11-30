@@ -5,6 +5,7 @@ import { namedRows } from "./queries/_rawRow";
 import { deadLetterRow } from "./queries/request";
 import { deadLetterRequestTable, requestTable } from "./schema";
 import { withTransaction } from "./transaction";
+import { log } from "../../tools/log";
 
 /**
  * Opening the database, and the last-resort recovery when the on-device schema cannot be migrated: rebuild the
@@ -14,6 +15,7 @@ import { withTransaction } from "./transaction";
  *   requests              the outbox. A queued Keep, Like or playlist delete exists nowhere else until it is sent.
  *   dead_letter_requests  the only record that queued work did not happen.
  *   listens               a listen left open by a run that died, which the next start closes into the outbox.
+ *   play_next_intents     "play this next" on a song request or a library song, until it plays (ShuffullApp#108, #25).
  *   song_duplicate_reports  the user's duplicate reports (ShuffullApp#219). An unsent one hides its song and exists
  *                         nowhere else: its outbox row survives, but the pull can't restore a report the server
  *                         hasn't heard, so without its row the song would play again until the POST lands.
@@ -31,7 +33,7 @@ import { withTransaction } from "./transaction";
  * older schema than the code. Only columns both sides have are copied; a column the new table added takes its default.
  * A preserved table whose column a migration renames needs that rename mapped here, or its values are dropped.
  */
-const PRESERVED_TABLES = ["requests", "dead_letter_requests", "listens", "song_duplicate_reports"];
+const PRESERVED_TABLES = ["requests", "dead_letter_requests", "listens", "play_next_intents", "song_duplicate_reports"];
 const RESCUE_PREFIX = "__rescued_";
 
 export interface RescueRestore {
@@ -119,7 +121,7 @@ export async function restoreRescuedTables(db: GenericDb): Promise<RescueRestore
     try {
         rescues = (await schemaObjects(db)).filter((x) => x.type == "table" && isRescue(x.name)).map((x) => x.name).sort();
     } catch (e) {
-        console.error("Could not look for rescued tables.", e);
+        log.error("db", "Could not look for rescued tables.", e);
         return result;
     }
 
@@ -183,7 +185,7 @@ export async function restoreRescuedTables(db: GenericDb): Promise<RescueRestore
                             continue;
                         } catch (e) {
                             await tx.run(sql`ROLLBACK TO restore_row`);
-                            console.error(`${rescue}: could not dead-letter ${String(row.request_id)}; it stays rescued.`, e);
+                            log.error("db", `${rescue}: could not dead-letter ${String(row.request_id)}; it stays rescued.`, e);
                         }
                     }
 
@@ -198,23 +200,23 @@ export async function restoreRescuedTables(db: GenericDb): Promise<RescueRestore
         } catch (e) {
             // Rolled back: nothing committed for this table, and all of it is still rescued.
             result.leftInPlace.push(rescue);
-            console.error(`${rescue} could not be restored; kept in place and retried on every start.`, e);
+            log.error("db", `${rescue} could not be restored; kept in place and retried on every start.`, e);
             continue;
         }
 
         result.restored += restored;
         result.deadLettered += deadLettered;
         if (deadLettered > 0) {
-            console.error(`${rescue}: ${deadLettered} request(s) the rebuilt schema refused were dead-lettered.`, failure);
+            log.error("db", `${rescue}: ${deadLettered} request(s) the rebuilt schema refused were dead-lettered.`, failure);
         }
         if (refused > 0) {
             result.leftInPlace.push(rescue);
-            console.error(`${rescue}: ${refused} row(s) could not be restored; kept in place and retried on every start.`, failure);
+            log.error("db", `${rescue}: ${refused} row(s) could not be restored; kept in place and retried on every start.`, failure);
         }
     }
 
     if (result.restored > 0) {
-        console.warn(`Restored ${result.restored} preserved row(s) into the rebuilt database.`);
+        log.warn("db", `Restored ${result.restored} preserved row(s) into the rebuilt database.`);
     }
     return result;
 }
@@ -234,7 +236,7 @@ export async function rebuildKeepingLocalData<T extends GenericDb>(
     try {
         await setAside(db);
     } catch (e) {
-        console.error("Could not set the outbox aside in the damaged database; deleting it. Its outbox, dead letters and open listens are lost.", e);
+        log.error("db", "Could not set the outbox aside in the damaged database; deleting it. Its outbox, dead letters, open listens, play-next intents and duplicate reports are lost.", e);
         db = await deleteFile();
     }
 
@@ -256,7 +258,7 @@ export async function prepareDatabase<T extends GenericDb>(
     try {
         await migrate(db);
     } catch (e) {
-        console.warn("Migrations failed; rebuilding the database.", e);
+        log.warn("db", "Migrations failed; rebuilding the database.", e);
         return rebuildKeepingLocalData(db, migrate, deleteFile);
     }
 

@@ -1,5 +1,6 @@
 import { LikeStatus } from "@/app/enums";
 import type { ListenEndReason } from "@/app/services/db/models";
+import { log } from "./log";
 
 // Audition mode (ShuffullApp#125): a flip-through deck over an audition mix's unheard songs. This module is the
 // whole of its logic - the heard rule, the two laps, the verdicts and what moves the deck - with the player and
@@ -439,7 +440,7 @@ export class AuditionSession {
             progress.stamped = false;
             progress.heard = false;
             this.rememberQuickSkips();
-            console.warn(`[audition] could not mark ${songId} heard:`, error);
+            log.warn("audition", `could not mark ${songId} heard:`, error);
         });
     }
 
@@ -474,7 +475,7 @@ export class AuditionSession {
         // quick skips toward "maybe drop this". A Dislike is the skip it looks like.
         await this.port.endListen(reason === "ended" ? "finished"
             : reason === "verdict" && progress.likeStatus !== LikeStatus.Dislike ? "stopped"
-                : "skipped");
+            : "skipped");
 
         if (reason === "skip" && !progress.heard) {
             if (entry.lap === 1) {
