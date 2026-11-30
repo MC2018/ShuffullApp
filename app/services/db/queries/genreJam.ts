@@ -1,21 +1,20 @@
 import { GenericDb } from "../GenericDb";
-import { GenreJam, OwnedGenreJam } from "../models";
-import { genreJamTable } from "../schema";
+import { GenreJam } from "../models";
+import { GENRE_JAM_MAX_NAME_LENGTH, genreJamTable, SaveGenreJamPayload } from "../schema";
 import { withTransaction } from "../transaction";
-import { and, eq, asc, isNull } from "drizzle-orm";
+import { chunkIds, chunkRows } from "./_chunk";
+import { addRequests } from "./request";
+import { RequestType } from "@/app/enums";
+import { generateId } from "@/app/tools/pure";
+import { and, asc, eq, inArray } from "drizzle-orm";
 
-// Every jam belongs to the account that made it (ShuffullApp#199). Reads, updates and deletes take that account, so
-// one account on a shared device never sees or changes another's.
-
-export async function addGenreJam(db: GenericDb, genreJam: OwnedGenreJam): Promise<void> {
-    await db.insert(genreJamTable).values([genreJam]).onConflictDoNothing();
-}
+// Genre Jams sync like the rest of the user's data (ShuffullApp#214): a save or delete changes the local row AND
+// queues the request that tells the server, in one transaction, and each sync replaces the local jams with the
+// server's list plus whatever is still queued (mergeGenreJams).
 
 export async function getGenreJam(db: GenericDb, userId: string, genreJamId: string): Promise<GenreJam | undefined> {
-    const genreJam = await db
-        .select()
-        .from(genreJamTable)
-        .where(and(eq(genreJamTable.genreJamId, genreJamId), eq(genreJamTable.userId, userId)));
+    const genreJam = await db.select().from(genreJamTable)
+        .where(and(eq(genreJamTable.userId, userId), eq(genreJamTable.genreJamId, genreJamId)));
 
     if (!genreJam.length) {
         return undefined;
@@ -25,39 +24,57 @@ export async function getGenreJam(db: GenericDb, userId: string, genreJamId: str
 }
 
 export async function getGenreJams(db: GenericDb, userId: string): Promise<GenreJam[]> {
-    return await db.select().from(genreJamTable).where(eq(genreJamTable.userId, userId)).orderBy(asc(genreJamTable.name));
+    return await db.select().from(genreJamTable)
+        .where(eq(genreJamTable.userId, userId))
+        .orderBy(asc(genreJamTable.name), asc(genreJamTable.genreJamId));
 }
 
-export async function updateGenreJam(db: GenericDb, genreJam: OwnedGenreJam): Promise<void> {
-    await db
-        .update(genreJamTable)
-        .set({
-            name: genreJam.name,
-            whitelists: genreJam.whitelists,
-            blacklists: genreJam.blacklists,
-            heavinessMin: genreJam.heavinessMin,
-            heavinessMax: genreJam.heavinessMax,
-        })
-        .where(and(eq(genreJamTable.genreJamId, genreJam.genreJamId), eq(genreJamTable.userId, genreJam.userId)));
-}
-
-export async function deleteGenreJam(db: GenericDb, userId: string, genreJamId: string): Promise<void> {
-    await db.delete(genreJamTable).where(and(eq(genreJamTable.genreJamId, genreJamId), eq(genreJamTable.userId, userId)));
-}
-
-/**
- * Hands every jam with no account to `userId`. A jam made before ShuffullApp#199 has none, and neither has one a
- * database rebuild carried over from that older schema (recovery.ts). Until it has one, no account sees it, so this
- * runs at every login and session restore, before the device's owner can change. Idempotent: once every jam is
- * owned, it changes nothing.
- *
- * In a transaction of its own, so it commits before the caller moves the owner on. Through the plain db, a sync's
- * transaction still open at login would take this write in and roll it back with itself, while the owner still moved
- * to the new account, and the next start would hand the old account's jams to the new one. Don't call it from inside
- * another transaction's body: it would wait for that body to finish.
- */
-export async function claimUnownedGenreJams(db: GenericDb, userId: string): Promise<void> {
+/** Creates or replaces a jam on this device and queues the same save for the server. */
+export async function saveGenreJam(db: GenericDb, jam: GenreJam): Promise<void> {
+    // The server refuses a name past its limit for good, so the jam would never leave this device.
+    const { userId, ...fields } = { ...jam, name: jam.name.trim().slice(0, GENRE_JAM_MAX_NAME_LENGTH) };
+    const payload: SaveGenreJamPayload = fields;
     await withTransaction(db, async tx => {
-        await tx.update(genreJamTable).set({ userId }).where(isNull(genreJamTable.userId));
+        await tx.insert(genreJamTable).values([{ ...payload, userId }]).onConflictDoUpdate({
+            target: genreJamTable.genreJamId,
+            set: { ...payload, userId },
+        });
+        await addRequests(tx, [{
+            requestId: generateId(),
+            timeRequested: new Date(),
+            requestType: RequestType.SaveGenreJam,
+            userId,
+            payload,
+        }]);
     });
+}
+
+/** Deletes a jam on this device and queues the delete for the server. */
+export async function deleteGenreJam(db: GenericDb, userId: string, genreJamId: string): Promise<void> {
+    await withTransaction(db, async tx => {
+        await tx.delete(genreJamTable)
+            .where(and(eq(genreJamTable.userId, userId), eq(genreJamTable.genreJamId, genreJamId)));
+        await addRequests(tx, [{
+            requestId: generateId(),
+            timeRequested: new Date(),
+            requestType: RequestType.DeleteGenreJam,
+            userId,
+            payload: { genreJamId },
+        }]);
+    });
+}
+
+/** The sync's write: the user's jams become exactly `jams`. Queues nothing. */
+export async function replaceGenreJams(db: GenericDb, userId: string, jams: GenreJam[]): Promise<void> {
+    await db.delete(genreJamTable).where(eq(genreJamTable.userId, userId));
+    if (jams.length == 0) {
+        return;
+    }
+    // A jam id is unique on its own, so a row another account left on this device under one of these ids gives way.
+    for (const ids of chunkIds(jams.map(x => x.genreJamId))) {
+        await db.delete(genreJamTable).where(inArray(genreJamTable.genreJamId, ids));
+    }
+    for (const rows of chunkRows(jams)) {
+        await db.insert(genreJamTable).values(rows);
+    }
 }

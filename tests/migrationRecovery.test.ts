@@ -8,7 +8,9 @@ import os from "os";
 import path from "path";
 import type { GenericDb } from "@/app/services/db/GenericDb";
 import { addRequests, deadLetterRequests, getDeadLetterRequests, getRequests } from "@/app/services/db/queries/request";
-import { addGenreJam, claimUnownedGenreJams, getGenreJams } from "@/app/services/db/queries/genreJam";
+import { getGenreJams, saveGenreJam } from "@/app/services/db/queries/genreJam";
+import { getSongHidingReports } from "@/app/services/db/queries/duplicateReport";
+import { genreJamTable, songDuplicateReportTable } from "@/app/services/db/schema";
 import { getOpenListens, saveOpenListen } from "@/app/services/db/queries/listen";
 import { getPlayNextIntents, savePlayNextIntent } from "@/app/services/db/queries/playNext";
 import { prepareDatabase, rebuildKeepingLocalData, restoreRescuedTables } from "@/app/services/db/recovery";
@@ -17,7 +19,8 @@ import { RequestType } from "@/app/enums";
 /**
  * ShuffullApp#92: a migration that fails used to delete the database file outright, and the outbox with it —
  * queued Keeps, Likes and playlist deletes that exist nowhere else until they are sent — plus the dead letters
- * and the user's genre jams.
+ * and the user's genre jams. Genre jams sync now (ShuffullApp#214), so only an unsent one's outbox row is kept;
+ * open listens, play-next intents and duplicate reports are kept too.
  *
  * These run against a real database FILE, so "the app was killed" can be shown by closing it and opening it again.
  */
@@ -138,6 +141,21 @@ const openListen = {
     checkpointedAt: new Date("2026-10-01T00:00:43Z"),
 };
 
+// A duplicate report, which hides s2 from u1 until the server rules on it (ShuffullApp#219).
+const duplicateReport = {
+    reportId: "report-1",
+    userId: "u1",
+    songId: "s1",
+    otherSongId: "s2",
+    kind: "duplicate" as const,
+    preferredSongId: "s1",
+    hiddenSongId: "s2",
+    status: "pending" as const,
+    note: null,
+    createdAt: new Date("2026-11-02T09:00:00Z"),
+    version: null,
+};
+
 // A "Request & play next" waiting for its song (ShuffullApp#108).
 const playNextIntent = {
     userId: "u1",
@@ -155,15 +173,15 @@ function insertOldKeep() {
 }
 
 describe("a failed migration rebuilds the database and keeps the data only this device has", () => {
-    it("outbox, dead letters, genre jams and an open listen survive; the server cache is dropped", async () => {
+    it("outbox, dead letters, an open listen, play-next intents and duplicate reports survive; the server cache is dropped", async () => {
         const db = asDb(sqlite);
         await migrateLatest();
         await addRequests(db, [keep, deletePlaylist]);
         await addRequests(db, [{ ...keep, requestId: "keep-2", songId: "s9" }]);
         await deadLetterRequests(db, [{ request: { ...keep, requestId: "keep-2", songId: "s9" }, reason: "not in your library" }]);
-        await addGenreJam(db, jam);
         await saveOpenListen(db, openListen);
         await savePlayNextIntent(db, playNextIntent);
+        await db.insert(songDuplicateReportTable).values(duplicateReport);
         sqlite.exec("INSERT INTO users (user_id, username, version) VALUES ('u1', 'max', 0)");
 
         const fresh = await rebuildKeepingLocalData(db, migrateLatest, deleteFile);
@@ -176,7 +194,7 @@ describe("a failed migration rebuilds the database and keeps the data only this 
         expect(dead).toHaveLength(1);
         expect(dead[0]).toMatchObject({ requestId: "keep-2", songId: "s9", reason: "not in your library" });
         expect(dead[0].request).toMatchObject({ requestId: "keep-2", songId: "s9" });
-        expect(await getGenreJams(fresh, "u1")).toEqual([expect.objectContaining(jam)]);
+        expect(await getSongHidingReports(fresh, "u1", "s2")).toEqual([duplicateReport]);
         expect(await getOpenListens(fresh)).toEqual([openListen]);
         expect(await getPlayNextIntents(fresh, "u1")).toEqual([playNextIntent]);
         expect(rescued()).toEqual([]);
@@ -208,19 +226,18 @@ describe("a failed migration rebuilds the database and keeps the data only this 
         expect(row.playlistId).toBeNull();
     });
 
-    it("a genre jam from before the heaviness rename keeps its band under the new column names", async () => {
-        // energy_min/energy_max became heaviness_min/heaviness_max (shuffull-workspace#50). Matched by name only,
-        // the band would be dropped.
+    it("a genre jam isn't carried through, but its unsent save is, so the next sync brings it back", async () => {
         const db = asDb(sqlite);
-        migrateTo(migrationsUpTo("0030_add_dead_letter_requests"));
-        sqlite.prepare(`INSERT INTO genre_jam (genre_jam_id, name, whitelists, blacklists, energy_min, energy_max)
-                        VALUES ('jam-1', 'Morning', ?, ?, 3, 5)`).run(JSON.stringify(jam.whitelists), JSON.stringify(jam.blacklists));
+        await migrateLatest();
+        await saveGenreJam(db, jam);
 
         const fresh = await rebuildKeepingLocalData(db, migrateLatest, deleteFile);
 
-        // From before jams had an account (ShuffullApp#199), so it has none until a login hands it one.
-        await claimUnownedGenreJams(fresh, "u1");
-        expect(await getGenreJams(fresh, "u1")).toEqual([expect.objectContaining({ genreJamId: "jam-1", heavinessMin: 3, heavinessMax: 5 })]);
+        expect(await getGenreJams(fresh, "u1")).toEqual([]);
+        expect(await getRequests(fresh, "u1")).toEqual([expect.objectContaining({
+            requestType: RequestType.SaveGenreJam,
+            payload: expect.objectContaining({ genreJamId: "jam-1", name: "Morning" }),
+        })]);
         expect(rescued()).toEqual([]);
     });
 
@@ -250,84 +267,78 @@ describe("upgrading across the heaviness rename", () => {
     it("a song's score and a genre jam's band move to the new columns with their values", async () => {
         // Migration 0031 renames songs.energy and genre_jam.energy_min/max (shuffull-workspace#50). Nothing is
         // rebuilt on this path, so the rename itself has to carry the values.
-        const db = asDb(sqlite);
         migrateTo(migrationsUpTo("0030_add_dead_letter_requests"));
         sqlite.prepare("INSERT INTO songs (song_id, file_extension, file_hash, name, energy) VALUES ('s1', '.mp3', 'h', 'Song', 7)").run();
         sqlite.prepare(`INSERT INTO genre_jam (genre_jam_id, name, whitelists, blacklists, energy_min, energy_max)
                         VALUES ('jam-1', 'Morning', ?, ?, 3, 5)`).run(JSON.stringify(jam.whitelists), JSON.stringify(jam.blacklists));
 
-        await migrateLatest();
+        migrateTo(migrationsUpTo("0034_add_listen_stats"));
 
         expect(sqlite.prepare("SELECT heaviness FROM songs WHERE song_id = 's1'").get()).toEqual({ heaviness: 7 });
-        await claimUnownedGenreJams(db, "u1");
-        expect(await getGenreJams(db, "u1")).toEqual([expect.objectContaining({ genreJamId: "jam-1", heavinessMin: 3, heavinessMax: 5 })]);
+        expect(sqlite.prepare("SELECT heaviness_min, heaviness_max FROM genre_jam WHERE genre_jam_id = 'jam-1'").get())
+            .toEqual({ heaviness_min: 3, heaviness_max: 5 });
     });
 });
 
-// The fixture jam as a build from before ShuffullApp#199 stored it: no user_id column. Any schema from 0031 on.
-function insertJamWithoutOwner() {
-    sqlite.prepare(`INSERT INTO genre_jam (genre_jam_id, name, whitelists, blacklists, heaviness_min, heaviness_max)
-                    VALUES (?, ?, ?, ?, ?, ?)`)
-        .run(jam.genreJamId, jam.name, JSON.stringify(jam.whitelists), JSON.stringify(jam.blacklists), jam.heavinessMin, jam.heavinessMax);
-}
-
-describe("upgrading to genre jam owners (ShuffullApp#199)", () => {
-    it("an existing jam survives the migration unowned, and is its user's once claimed", async () => {
-        // Migration 0036 only adds genre_jam.user_id, so an existing install migrates in place.
+describe("migration 0035 (genre jams sync per user)", () => {
+    it("drops the jams saved before it, which have no owner, and keeps everything else", async () => {
         const db = asDb(sqlite);
-        migrateTo(migrationsUpTo("0035_add_play_next_intents"));
-        insertJamWithoutOwner();
+        migrateTo(migrationsUpTo("0034_add_listen_stats"));
+        sqlite.prepare("INSERT INTO songs (song_id, file_extension, file_hash, name) VALUES ('s1', '.mp3', 'h', 'Song')").run();
+        sqlite.prepare(`INSERT INTO genre_jam (genre_jam_id, name, whitelists, blacklists)
+                        VALUES ('jam-1', 'Morning', ?, ?)`).run(JSON.stringify(jam.whitelists), JSON.stringify(jam.blacklists));
 
         await migrateLatest();
 
-        expect(sqlite.prepare("SELECT genre_jam_id, user_id FROM genre_jam").all()).toEqual([{ genre_jam_id: "jam-1", user_id: null }]);
-        await claimUnownedGenreJams(db, "u1");
-        expect(await getGenreJams(db, "u1")).toEqual([jam]);
-        expect(await getGenreJams(db, "u2")).toEqual([]);
+        expect(sqlite.prepare("SELECT count(*) AS n FROM genre_jam").get()).toEqual({ n: 0 });
+        expect(sqlite.prepare("SELECT count(*) AS n FROM songs").get()).toEqual({ n: 1 });
+        await saveGenreJam(db, jam);
+        expect(await getGenreJams(db, "u1")).toEqual([expect.objectContaining(jam)]);
     });
 });
 
-describe("upgrading to listen device ids (ShuffullApp#58)", () => {
-    it("an install on 0035 takes both 0036 and 0037 in place: its open listen and jam keep, with the new columns null", async () => {
-        // Migration 0036 adds genre_jam.user_id and 0037 adds listens.device_id; neither rebuilds a table.
+// 0036_song_duplicate_reports is the newest migration a released build has run, so the migrations after it
+// (0037 and 0038, from batch/2026-11-02) must apply in place to an install that stopped there.
+describe("upgrading a released install (on 0036) to the play-next table", () => {
+    it("an install with data gets the empty table and keeps everything else", async () => {
+        // Migration 0037 only adds play_next_intents (ShuffullApp#108), so an existing install migrates in place.
         const db = asDb(sqlite);
-        migrateTo(migrationsUpTo("0035_add_play_next_intents"));
+        migrateTo(migrationsUpTo("0036_song_duplicate_reports"));
+        await addRequests(db, [keep]);
+        await db.insert(genreJamTable).values(jam);
+        await db.insert(songDuplicateReportTable).values(duplicateReport);
+        sqlite.prepare("INSERT INTO songs (song_id, file_extension, file_hash, name) VALUES ('s1', '.mp3', 'h', 'Song')").run();
+
+        await migrateLatest();
+
+        expect(await getRequests(db, "u1")).toEqual([expect.objectContaining(keep)]);
+        expect(await getGenreJams(db, "u1")).toEqual([expect.objectContaining(jam)]);
+        expect(await getSongHidingReports(db, "u1", "s2")).toEqual([duplicateReport]);
+        expect(sqlite.prepare("SELECT name FROM songs WHERE song_id = 's1'").get()).toEqual({ name: "Song" });
+        expect(await getPlayNextIntents(db, "u1")).toEqual([]);
+        await savePlayNextIntent(db, playNextIntent);
+        expect(await getPlayNextIntents(db, "u1")).toEqual([playNextIntent]);
+    });
+});
+
+describe("upgrading a released install (on 0036) to listen device ids (ShuffullApp#58)", () => {
+    it("takes 0037 and 0038 in place: its open listen keeps, with device_id null", async () => {
+        // Migration 0038 only adds listens.device_id; nothing is rebuilt.
+        const db = asDb(sqlite);
+        migrateTo(migrationsUpTo("0036_song_duplicate_reports"));
         const { deviceId: _, ...withoutDevice } = openListen;
         sqlite.prepare(`INSERT INTO listens (listen_id, user_id, song_id, started_at, seconds_listened, song_duration_seconds,
                         context, playlist_id, platform, checkpointed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
             .run(openListen.listenId, openListen.userId, openListen.songId, openListen.startedAt.getTime(),
                 openListen.secondsListened, openListen.songDurationSeconds, openListen.context, openListen.playlistId,
                 openListen.platform, openListen.checkpointedAt.getTime());
-        insertJamWithoutOwner();
 
         await migrateLatest();
 
         expect(await getOpenListens(db)).toEqual([{ ...withoutDevice, deviceId: null }]);
-        expect(sqlite.prepare("SELECT genre_jam_id, user_id FROM genre_jam").all()).toEqual([{ genre_jam_id: "jam-1", user_id: null }]);
         const next = { ...openListen, listenId: "listen-2" };
         await saveOpenListen(db, next);
         expect(await getOpenListens(db)).toEqual(expect.arrayContaining([next]));
-    });
-});
-
-describe("upgrading to the play-next table", () => {
-    it("an install with data gets the empty table and keeps everything else", async () => {
-        // Migration 0035 only adds play_next_intents (ShuffullApp#108), so an existing install migrates in place.
-        const db = asDb(sqlite);
-        migrateTo(migrationsUpTo("0034_add_listen_stats"));
-        await addRequests(db, [keep]);
-        insertJamWithoutOwner();
-        sqlite.prepare("INSERT INTO songs (song_id, file_extension, file_hash, name) VALUES ('s1', '.mp3', 'h', 'Song')").run();
-
-        await migrateLatest();
-
-        expect(await getRequests(db, "u1")).toEqual([expect.objectContaining(keep)]);
-        await claimUnownedGenreJams(db, "u1");
-        expect(await getGenreJams(db, "u1")).toEqual([expect.objectContaining(jam)]);
-        expect(sqlite.prepare("SELECT name FROM songs WHERE song_id = 's1'").get()).toEqual({ name: "Song" });
-        expect(await getPlayNextIntents(db, "u1")).toEqual([]);
-        await savePlayNextIntent(db, playNextIntent);
-        expect(await getPlayNextIntents(db, "u1")).toEqual([playNextIntent]);
     });
 });
 
@@ -336,11 +347,10 @@ describe("the preserved rows are never only in memory", () => {
         const db = asDb(sqlite);
         await migrateLatest();
         await addRequests(db, [keep]);
-        await addGenreJam(db, jam);
 
         await expect(rebuildKeepingLocalData(db, async () => { throw new Error("killed mid-migration"); }, deleteFile))
             .rejects.toThrow("killed mid-migration");
-        expect(rescued()).toHaveLength(5); // requests and genre_jam, plus dead_letter_requests, listens and play_next_intents (empty)
+        expect(rescued()).toHaveLength(5); // requests, plus dead_letter_requests, listens, play_next_intents and song_duplicate_reports (all empty)
 
         // Next launch: the provider migrates (now it works) and restores whatever is rescued.
         const next = restart();
@@ -348,7 +358,6 @@ describe("the preserved rows are never only in memory", () => {
         await restoreRescuedTables(next);
 
         expect(await getRequests(next, "u1")).toEqual([expect.objectContaining(keep)]);
-        expect(await getGenreJams(next, "u1")).toEqual([expect.objectContaining(jam)]);
         expect(rescued()).toEqual([]);
     });
 

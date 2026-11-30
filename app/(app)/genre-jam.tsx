@@ -8,8 +8,8 @@ import DbQueries from "@/app/services/db/queries";
 import { useDb } from "@/app/services/db/DbProvider";
 import { useCurrentUser } from "@/app/services/auth/CurrentUserProvider";
 import { generateId } from "@/app/tools";
-import { TagType } from "@/app/services/db/schema";
-import { OwnedGenreJam } from "@/app/services/db/models";
+import { GENRE_JAM_MAX_NAME_LENGTH, TagType } from "@/app/services/db/schema";
+import { GenreJam } from "@/app/services/db/models";
 import { WhitelistSetting } from "@/app/services/db/types";
 import { launchJam } from "@/app/services/genre-jam";
 import PlayerBar, { totalPlayerBarHeight } from "@/app/components/music-control/organisms/PlayerBar";
@@ -144,7 +144,7 @@ export default function GenreJamEditor() {
     };
     const toggleExpanded = (cat: Category) => setExpanded((prev) => ({ ...prev, [cat]: !prev[cat] }));
 
-    const buildJam = (name: string): OwnedGenreJam => {
+    const buildJam = (name: string): GenreJam => {
         const whitelists = emptyWhitelist();
         const blacklists = emptyWhitelist();
         for (const cat of CATEGORIES) {
@@ -179,12 +179,11 @@ export default function GenreJamEditor() {
         if (!name) {
             return;
         }
+        await DbQueries.saveGenreJam(db, buildJam(name));
         if (editingId) {
-            await DbQueries.updateGenreJam(db, buildJam(name));
             router.back();
             return;
         }
-        await DbQueries.addGenreJam(db, buildJam(name));
         setSaved(true);
         setTimeout(() => setSaved(false), 1800);
     };
@@ -324,7 +323,7 @@ export default function GenreJamEditor() {
                 })}
 
                 <SectionHeader title={editingId ? "Update this jam" : "Save this jam"} />
-                <TextField placeholder="Jam name (e.g. Late Night)" value={jamName} onChangeText={setJamName} autoCapitalize="words" />
+                <TextField placeholder="Jam name (e.g. Late Night)" value={jamName} onChangeText={setJamName} autoCapitalize="words" maxLength={GENRE_JAM_MAX_NAME_LENGTH} />
                 <Button
                     label={saved ? "Saved ✓" : editingId ? "Save changes" : "Save jam"}
                     variant="ghost"

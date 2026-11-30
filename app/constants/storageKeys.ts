@@ -43,4 +43,7 @@ export const STORAGE_KEYS = {
     // out or switching accounts keeps it, on purpose: it names the device, not the account. Only clearing it in
     // Settings removes it.
     DEVICE_NAME: "DEVICE_NAME",
+    // JSON DuplicateReportSyncKey { userId, version, reportId }: the last report the duplicate-reports feed sent, which
+    // the next sync pages on from (duplicateReportFeedStart). Its userId keeps one account's key from skipping another's.
+    DUPLICATE_REPORT_SYNC_KEY: "DUPLICATE_REPORT_SYNC_KEY",
 };

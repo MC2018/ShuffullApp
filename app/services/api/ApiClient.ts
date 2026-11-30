@@ -1,7 +1,7 @@
 import axios, { AxiosHeaders, AxiosInstance } from "axios";
-import { AuthenticateResponse, AuthenticateResponseSchema, Capabilities, CapabilitiesSchema, CreateSongRequestPayload, ChangedSongKeysSchema, ChangedSongPageSchema, CreatePlaylistResponseSchema, DeletedSongsPage, DeletedSongsPageSchema, DeviceCheckInBody, FeedCursor, KeepResponse, KeepResponseSchema, ListenStatsResponse, ListenStatsResponseSchema, Playlist, PlaylistListResponseSchema, Recap, RecapSchema, RecordListensResponse, RecordListensResponseSchema, RetagResponse, RetagResponseSchema, RetagStaleResponse, RetagStaleResponseSchema, SongListResponseSchema, SongRequest, SongRequestListSchema, SongRequestSchema, SongRequestSearchResponseSchema, SongRequestSearchResult, SongRetagWireItem, Tag, TagListResponseSchema, UserDevice, UserDeviceSchema, UserResponseSchema, UserSongKeysSchema, UserSongPageSchema } from "./models";
+import { AuthenticateResponse, AuthenticateResponseSchema, Capabilities, CapabilitiesSchema, ChangedSongKeysSchema, ChangedSongPageSchema, CreatePlaylistResponseSchema, CreateSongRequestPayload, DeletedSongsPage, DeletedSongsPageSchema, DeviceCheckInBody, FeedCursor, GenreJam, GenreJamListResponseSchema, KeepResponse, KeepResponseSchema, ListenStatsResponse, ListenStatsResponseSchema, Playlist, PlaylistListResponseSchema, Recap, RecapSchema, RecordListensResponse, RecordListensResponseSchema, ReportDuplicatesResponse, ReportDuplicatesResponseSchema, RetagResponse, RetagResponseSchema, RetagStaleResponse, RetagStaleResponseSchema, SongDuplicateReportKeysSchema, SongDuplicateReportPageSchema, SongListResponseSchema, SongRequest, SongRequestListSchema, SongRequestSchema, SongRequestSearchResponseSchema, SongRequestSearchResult, SongRetagWireItem, Tag, TagListResponseSchema, UserDevice, UserDeviceSchema, UserResponseSchema, UserSongKeysSchema, UserSongPageSchema } from "./models";
 import { ApiStatusFailureError } from "./errors";
-import { RecordListenPayload, UpdateSongLastPlayedRequest, UpdateSongMetadataPayload } from "../db/models";
+import { RecordListenPayload, ReportDuplicatePayload, SaveGenreJamPayload, UpdateSongLastPlayedRequest, UpdateSongMetadataPayload } from "../db/models";
 import { log } from "../../tools/log";
 
 // How long a call may take before it counts as no answer (a 503 to the sync, which then backs off and retries).
@@ -132,6 +132,62 @@ export class ApiClient {
 
     public async playlistDelete(playlistId: string): Promise<void> {
         await this.request("delete", `/api/v1/playlists/${playlistId}`, { note: "delete" });
+    }
+
+    // The signed-in user's Genre Jams. A server from before Shuffull's genre-jam endpoints answers 404; the sync then
+    // leaves the local jams as they are (SyncManager.overallSync).
+    public async genreJamGetAll(): Promise<GenreJam[]> {
+        return (await this.request("get", "/api/v1/genre-jams", { timeout: BULK_TIMEOUT_MS, schema: GenreJamListResponseSchema })).genreJams;
+    }
+
+    // Creates or replaces one Genre Jam under the id the app chose for it. The saved jam the server sends back isn't
+    // read: the next pull brings it, and a response that failed to parse would otherwise read as a 500 and stall the
+    // outbox behind a save the server already made.
+    public async genreJamSave(jam: SaveGenreJamPayload): Promise<void> {
+        const body = {
+            name: jam.name,
+            whitelists: jam.whitelists,
+            blacklists: jam.blacklists,
+            heavinessMin: jam.heavinessMin,
+            heavinessMax: jam.heavinessMax,
+        };
+        await this.request("put", `/api/v1/genre-jams/${encodeURIComponent(jam.genreJamId)}`, { body, note: "save" });
+    }
+
+    // Deletes one Genre Jam. Deleting one the server doesn't have succeeds too.
+    public async genreJamDelete(genreJamId: string): Promise<void> {
+        await this.request("delete", `/api/v1/genre-jams/${encodeURIComponent(genreJamId)}`, { note: "delete" });
+    }
+
+    // Any user: report songs in their library as duplicates or unwanted versions (at most 200 per call, the server's
+    // MaxBatch). Returns one outcome per report. Safe to resend: a stored report id comes back as the same report.
+    public async duplicateReportSave(reports: ReportDuplicatePayload[]): Promise<ReportDuplicatesResponse> {
+        return this.request("post", "/api/v1/song-duplicate-reports", {
+            body: { reports }, timeout: BULK_TIMEOUT_MS, schema: ReportDuplicatesResponseSchema, note: `${reports.length} reports`,
+        });
+    }
+
+    // One page of the caller's own duplicate reports, every status, after `cursor` (sent exactly as given). A server
+    // from before Shuffull#141 answers 404; SyncManager.fetchDuplicateReports leaves the local reports as they are then.
+    public async duplicateReportGetMine(cursor: FeedCursor) {
+        return this.request("get", "/api/v1/song-duplicate-reports/mine", {
+            params: { afterDate: cursor.afterDate, afterId: cursor.afterId },
+            timeout: BULK_TIMEOUT_MS,
+            schema: { parse: data => {
+                const page = SongDuplicateReportPageSchema.parse(data);
+                // The server pages by (Version, ReportId), so the report id is the key's tie-breaker (FeedKey.songId).
+                const keys = SongDuplicateReportKeysSchema.parse(data).reports
+                    .map(x => ({ version: x.version, songId: x.reportId }));
+                return { items: page.reports, keys, endOfList: page.endOfList };
+            } },
+        });
+    }
+
+    // Withdraws one of the caller's duplicate reports. Safe to resend. The withdrawn report the server sends back isn't
+    // read: the next pull brings it, and a body that failed to parse would read as a 500 and stall the outbox behind
+    // a withdraw the server already made.
+    public async duplicateReportWithdraw(reportId: string): Promise<void> {
+        await this.request("delete", `/api/v1/song-duplicate-reports/${encodeURIComponent(reportId)}`, { note: "withdraw" });
     }
 
     // One page of the caller's user songs after `cursor`. The cursor is sent exactly as given (see FeedCursor).

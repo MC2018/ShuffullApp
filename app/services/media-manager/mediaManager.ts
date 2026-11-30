@@ -1601,16 +1601,27 @@ async function refreshLookaheadOnce() {
 
 /** What the shuffle rules (tools/offlineShuffle) read: the current scope, the server's state, the DB and the cache. */
 async function shuffleSource(): Promise<ShuffleSource> {
+    const userId = await shuffleUserId();
     return {
         filters: await getSongFilters(),
         serverUnreachable: isServerUnreachable(),
-        query: (filters) => DbQueries.getFilteredSong(db, filters),
-        songExists: async (songId) => (await DbQueries.getSong(db, songId)) != undefined,
+        query: (filters) => DbQueries.getFilteredSong(db, userId, filters),
+        // A song hidden as a duplicate after it was lined up must not play.
+        songExists: async (songId) => (await DbQueries.getSong(db, songId)) != undefined
+            && !await DbQueries.isSongHiddenAsDuplicate(db, userId, songId),
         isPrefetched: async (songId) => {
             const song = await DbQueries.getSong(db, songId);
             return song != undefined && await prefetcher.filesFor(song) != undefined;
         },
     };
+}
+
+/**
+ * Whose duplicate hides the shuffle leaves out. No session means no one's: an empty id matches no report. The
+ * session is read on each pick, not cached, so a switch of account takes effect on the next song.
+ */
+async function shuffleUserId(): Promise<string> {
+    return (await DbQueries.getActiveLocalSessionData(db))?.userId ?? "";
 }
 
 /**
@@ -1628,8 +1639,9 @@ async function pickShuffleSong(played: readonly string[]): Promise<string | unde
 
     // The whole library has no window to keep the lined-up songs out of, so just don't line one up twice.
     let songId: string | undefined;
+    const userId = await shuffleUserId();
     for (let attempt = 0; attempt < LIBRARY_PICK_ATTEMPTS; attempt++) {
-        songId = await DbQueries.getRandomSongId(db);
+        songId = await DbQueries.getRandomSongId(db, userId);
         if (songId == undefined || !played.includes(songId)) {
             break;
         }

@@ -37,6 +37,11 @@ function makeDb(): GenericDb {
             user_id TEXT NOT NULL, song_id TEXT NOT NULL, last_played INTEGER NOT NULL, version INTEGER NOT NULL,
             like_status INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (user_id, song_id)
         );
+        CREATE TABLE song_duplicate_reports (
+            report_id TEXT PRIMARY KEY, user_id TEXT NOT NULL, song_id TEXT NOT NULL, other_song_id TEXT, kind TEXT NOT NULL,
+            preferred_song_id TEXT, hidden_song_id TEXT NOT NULL, status TEXT NOT NULL, note TEXT, created_at INTEGER NOT NULL,
+            version TEXT
+        );
     `);
     return drizzle(sqlite) as unknown as GenericDb;
 }

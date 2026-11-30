@@ -1,4 +1,4 @@
-import { ImageURISource, Pressable, StyleSheet, View } from "react-native";
+import { ImageURISource, Pressable, StyleSheet, useWindowDimensions, View } from "react-native";
 import { useEffect, useState } from "react";
 import { router } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -12,6 +12,7 @@ import { MediaManager } from "@/app/services/media-manager";
 import { AlbumArt, IconButton, MarqueeText, Text } from "@/app/components/ui";
 import { useTheme } from "@/app/theme";
 import { useServerReachability } from "@/app/services/connectivity/serverReachability";
+import VolumeControl from "@/app/components/music-control/molecules/VolumeControl";
 
 const defaultArt: ImageURISource = require("@/assets/images/default-album-art.jpg");
 
@@ -29,6 +30,9 @@ async function getAlbumArtUri(song?: Song): Promise<ArtSource> {
 }
 
 const playerBarHeight = 56;
+// The volume slider (desktop only) shows from this window width, and its percentage from the wider one.
+const VOLUME_MIN_WIDTH = 520;
+const VOLUME_PERCENT_MIN_WIDTH = 720;
 const margin = 8;
 export const totalPlayerBarHeight = playerBarHeight + margin * 2;
 
@@ -39,6 +43,7 @@ export const totalPlayerBarHeight = playerBarHeight + margin * 2;
 export default function PlayerBar({ floating = false }: { floating?: boolean }) {
     const theme = useTheme();
     const insets = useSafeAreaInsets();
+    const { width } = useWindowDimensions();
     const db = useDb();
     const isPlaying = useIsPlaybackActive();
     const { songId } = useActiveSong();
@@ -124,6 +129,9 @@ export default function PlayerBar({ floating = false }: { floating?: boolean }) 
                     </Text>
                 </View>
             </Pressable>
+            {/* Desktop only (renders nothing elsewhere): the speaker's volume, on every screen (ShuffullApp#217).
+                A narrow window drops the percentage, then the whole control, so the song title keeps its room. */}
+            {width >= VOLUME_MIN_WIDTH ? <VolumeControl width={width >= VOLUME_PERCENT_MIN_WIDTH ? 112 : 80} showPercent={width >= VOLUME_PERCENT_MIN_WIDTH} /> : null}
             {/* The player stops on a song it can't play instead of skipping it, so the skip has to be in reach
                 here rather than one screen away. It goes BEFORE Play so Play stays where it always is: a user
                 reaching for Play to retry the song must not hit Next instead. */}

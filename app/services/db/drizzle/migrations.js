@@ -36,9 +36,10 @@ import m0031 from './0031_rename_energy_to_heaviness.sql';
 import m0032 from './0032_add_listens.sql';
 import m0033 from './0033_add_hook_start_percent.sql';
 import m0034 from './0034_add_listen_stats.sql';
-import m0035 from './0035_add_play_next_intents.sql';
-import m0036 from './0036_add_genre_jam_user_id.sql';
-import m0037 from './0037_add_listen_device_id.sql';
+import m0035 from './0035_genre_jam_user.sql';
+import m0036 from './0036_song_duplicate_reports.sql';
+import m0037 from './0037_add_play_next_intents.sql';
+import m0038 from './0038_add_listen_device_id.sql';
 
   export default {
     journal,
@@ -80,7 +81,8 @@ m0033,
 m0034,
 m0035,
 m0036,
-m0037
+m0037,
+m0038
     }
   }
   

@@ -14,8 +14,9 @@ import { PREFETCH_CACHE_CAP_BYTES } from "@/app/tools/prefetchCache";
 const CAP_MB = Math.round(PREFETCH_CACHE_CAP_BYTES / 1024 / 1024);
 
 // App settings: "Load upcoming songs ahead" (ShuffullApp#124), which fetches the next song or two while the current
-// one plays so a skip starts at once, this device's name (ShuffullApp#58), and Change password (ShuffullApp#158).
-// Development builds also get a Developer section that opens the December recap (ShuffullApp#116) at any time of year.
+// one plays so a skip starts at once, this device's name (ShuffullApp#58), Change password (ShuffullApp#158), and the
+// list of songs hidden as duplicates (ShuffullApp#219). Development builds also get a Developer section that opens the
+// December recap (ShuffullApp#116) at any time of year.
 export default function SettingsScreen() {
     const theme = useTheme();
     const enabled = usePrefetchSetting((state) => state.enabled);
@@ -79,6 +80,13 @@ export default function SettingsScreen() {
                     title="Change password"
                     subtitle="Signs out your other devices."
                     onPress={() => router.push("/change-password")}
+                />
+
+                <Text variant="label" color="textMuted" style={{ marginTop: theme.space.lg }}>Library</Text>
+                <ListRow
+                    title="Hidden duplicates"
+                    subtitle="Songs you reported as a duplicate or a version you don't want. Undo brings one back."
+                    onPress={() => router.push("/hidden-duplicates")}
                 />
 
                 {__DEV__ ? (
