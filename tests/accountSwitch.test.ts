@@ -17,7 +17,7 @@ import { FEED_START, playlistsToFetch } from "@/app/services/sync-manager/syncLo
 import {
     artistTable, deadLetterRequestTable, downloadedSongTable, downloadQueueTable, genreJamTable, listenStatTable,
     listenTable, localSessionDataTable, playlistSongTable, playlistTable, playNextIntentTable, recentlyPlayedSongTable,
-    requestTable, songArtistTable, songTable, songTagTable, tagTable, userSongTable, userTable,
+    requestTable, songArtistTable, songDuplicateReportTable, songTable, songTagTable, tagTable, userSongTable, userTable,
 } from "@/app/services/db/schema";
 
 const A = "user-a";
@@ -103,6 +103,11 @@ async function seedUnsentDecisions(db: GenericDb, userId: string, songId: string
     });
     await db.insert(playNextIntentTable).values({ userId, externalSongId: "yt-1", title: "Next", createdAt: SYNCED_AT });
     await db.insert(genreJamTable).values(jam("jam", userId));
+    // An unsent duplicate report: it hides its song, and this row is the only copy until the server has it.
+    await db.insert(songDuplicateReportTable).values({
+        reportId: "report", userId, songId, otherSongId: null, kind: "duplicate", preferredSongId: null,
+        hiddenSongId: songId, status: "pending", note: null, createdAt: SYNCED_AT, version: null,
+    });
 }
 
 const NO_FILTERS = { artistIds: [], playlistIds: [], genreIds: [], timePeriodIds: [], languageIds: [], moodIds: [], themeIds: [] };
@@ -212,6 +217,7 @@ describe("claimSongCache (ShuffullApp#193)", () => {
             playlistSongs: await db.select().from(playlistSongTable),
             sessions: await db.select().from(localSessionDataTable),
             genreJams: await db.select().from(genreJamTable),
+            duplicateReports: await db.select().from(songDuplicateReportTable),
         };
         const { storage } = makeStorage({ [STORAGE_KEYS.SONG_CACHE_USER_ID]: A });
 
@@ -226,6 +232,8 @@ describe("claimSongCache (ShuffullApp#193)", () => {
         expect(await db.select().from(playlistSongTable)).toEqual(before.playlistSongs);
         expect(await db.select().from(localSessionDataTable)).toEqual(before.sessions);
         expect(await db.select().from(genreJamTable)).toEqual(before.genreJams);
+        expect(await db.select().from(songDuplicateReportTable)).toEqual(before.duplicateReports);
+        expect(before.duplicateReports).toHaveLength(1);
         // Still A's to send, in order, the next time A logs in; nothing of B's is mixed in.
         expect((await getRequests(db, A)).map(x => x.requestId)).toEqual(["like", "keep", "listen"]);
         expect(await getRequests(db, B)).toEqual([]);

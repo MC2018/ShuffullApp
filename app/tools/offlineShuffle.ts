@@ -10,6 +10,7 @@ export interface ShuffleSource {
     serverUnreachable: boolean;
     /** getFilteredSong: the songs matching these filters, ordered by last_played ASC. */
     query(filters: SongFilters): Promise<ShuffleCandidate[]>;
+    /** Whether the song is still in the user's library: false once its row is gone or the user hid it as a duplicate. */
     songExists(songId: string): Promise<boolean>;
     /** Whether the song is already in the prefetch cache, so it plays without the server. */
     isPrefetched(songId: string): Promise<boolean>;
