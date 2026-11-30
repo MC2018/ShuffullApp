@@ -1293,7 +1293,13 @@ export async function prefetchAudition(songIds: string[]): Promise<void> {
     prefetcher.want(songs);
 }
 
-/** `endReason` is why the listen of the song playing until now ends; ignored when none is open. */
+/**
+ * `endReason` is why the listen of the song playing until now ends; ignored when none is open. `recentlyPlayedSong`
+ * is the history row to resume (its saved position) or step back to; without one the song starts fresh from 0, even
+ * when it is the song already playing. That used to fall back to the current row, so a skip that re-picked the same
+ * song (the only song in a jam, ShuffullApp#232) resumed it at its saved end: it ended at once, skipped to itself
+ * again and looped about twice a second, logging a listen each time.
+ */
 async function startNewSong(songId: string, recentlyPlayedSong?: RecentlyPlayedSong, endReason: ListenEndReason = "skipped") {
     const localSessionData = await DbQueries.getActiveLocalSessionData(db);
     const songWithArtist = await DbQueries.fetchSongDetails(db, songId);
@@ -1308,14 +1314,6 @@ async function startNewSong(songId: string, recentlyPlayedSong?: RecentlyPlayedS
     // opens not playing: its seconds start when the player reports this track playing.
     await listenRecorder.end(endReason);
     await beginListen(song, localSessionData.userId, false);
-
-    if (!recentlyPlayedSong) {
-        recentlyPlayedSong = await DbQueries.getCurrentlyPlayingSong(db);
-
-        if (songId != recentlyPlayedSong?.songId) {
-            recentlyPlayedSong = undefined;
-        }
-    }
 
     await DbQueries.resetRecentlyPlayedSongTimestamps(db);
 
