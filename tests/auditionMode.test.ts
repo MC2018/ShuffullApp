@@ -24,11 +24,14 @@ vi.mock("@/app/services/db/queries", () => ({
     default: {
         getActiveLocalSessionData: async () => ({ userId: "user-1" }),
         getAuditionDeckSongIds: async () => ["song-1", "song-2"],
+        getArtistSkips: async () => [],
     },
 }));
 vi.mock("@/app/services/audition/quickSkipStore", () => ({
     loadQuickSkips: async () => [],
     saveQuickSkips: () => {},
+    loadDeclinedArtistSkips: async () => new Set(),
+    saveDeclinedArtistSkips: () => {},
 }));
 
 const db = {} as GenericDb;

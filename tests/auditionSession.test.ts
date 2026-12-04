@@ -6,11 +6,13 @@ import path from "path";
 import type { GenericDb } from "@/app/services/db/GenericDb";
 import type { ListenEndReason } from "@/app/services/db/models";
 import { recordKeep, recordLikeStatus, recordPlayed } from "@/app/services/db/queries/decision";
-import { getAuditionDeckSongIds, getPlaylistSongStates } from "@/app/services/db/queries/playlist";
+import { getArtistSkips, getAuditionDeckSongIds, getPlaylistSongStates } from "@/app/services/db/queries/playlist";
 import { getRequests } from "@/app/services/db/queries/request";
-import { playlistSongTable, playlistTable, songTable, userSongTable, userTable } from "@/app/services/db/schema";
+import {
+    artistTable, playlistSongTable, playlistTable, songArtistTable, songTable, userSongTable, userTable,
+} from "@/app/services/db/schema";
 import { LikeStatus, RequestType } from "@/app/enums";
-import { AuditionRowState, deriveAuditionRowState } from "@/app/tools/audition";
+import { ArtistSkip, AuditionRowState, deriveAuditionRowState, findArtistSkips } from "@/app/tools/audition";
 import {
     AuditionPort,
     AuditionSession,
@@ -53,6 +55,31 @@ class FakePort implements AuditionPort {
     rememberQuickSkips(songIds: string[]) { this.remembered.push([...songIds]); }
     /** The list the device would hold now. */
     stored() { return this.remembered.at(-1) ?? []; }
+    /**
+     * Each song's artist, for the artist-skip rule (ShuffullApp#238). The fake answers it from the verdicts and stamps
+     * it has seen, through the real rule, the way the database would. Empty: no artists, so nothing is ever skipped.
+     */
+    artistOf: Record<string, string> = {};
+    /** Set to make the lookup fail. */
+    artistLookupFails = false;
+    /** Every declined-artist list handed over to be kept on the device. */
+    declinedLists: string[][] = [];
+    async findArtistSkips(): Promise<ArtistSkip[]> {
+        if (this.artistLookupFails) {
+            throw new Error("db closed");
+        }
+        const rated = new Map((this.of("rate") as Extract<Call, { kind: "rate" }>[]).map(c => [c.songId, c.likeStatus]));
+        const heard = new Set(this.heard());
+        const kept = new Set((this.of("keep") as Extract<Call, { kind: "keep" }>[]).map(c => c.songId));
+        return findArtistSkips(Object.entries(this.artistOf).map(([songId, artistId]) => ({
+            songId,
+            exploratory: !kept.has(songId),
+            likeStatus: rated.get(songId) ?? LikeStatus.Neutral,
+            lastPlayed: heard.has(songId) ? new Date(1) : null,
+            artists: [{ artistId, name: `Artist ${artistId.toUpperCase()}` }],
+        })), new Set(this.declinedLists.at(-1)));
+    }
+    declineArtistSkips(artistIds: string[]) { this.declinedLists.push([...artistIds]); }
 
     of(kind: Call["kind"]) {
         return this.calls.filter(c => c.kind === kind);
@@ -68,9 +95,10 @@ class FakePort implements AuditionPort {
 // A stamp is written after the tick that decided it, in the deck's write queue.
 const flush = () => new Promise(resolve => setTimeout(resolve, 0));
 
-function setup(songIds: string[], quickSkipped: string[] = []) {
+function setup(songIds: string[], quickSkipped: string[] = [], artistOf: Record<string, string> = {}) {
     let ms = 0;
     const port = new FakePort();
+    port.artistOf = artistOf;
     const session = new AuditionSession(songIds, port, () => ms, quickSkipped);
     return {
         port,
@@ -302,7 +330,7 @@ describe("laps", () => {
         const snapshot = deck.session.snapshot();
         expect(snapshot.finished).toBe(true);
         expect(snapshot.notice).toBeUndefined();
-        expect(snapshot.summary).toEqual({ kept: 1, liked: 1, loved: 0, disliked: 1, passed: 1, unheard: 0 });
+        expect(snapshot.summary).toEqual({ kept: 1, liked: 1, loved: 0, disliked: 1, passed: 1, artistSkipped: 0, unheard: 0 });
         expect(deck.port.calls.at(-1)).toEqual({ kind: "pause" });
     });
 });
@@ -504,6 +532,177 @@ describe("quick skips survive leaving the deck (ShuffullApp#177)", () => {
     });
 });
 
+// ShuffullApp#238. Songs a1..a6 are by artist x, o1.. by someone else; the third Dislike of x gives up on the rest.
+describe("skipping an artist after three dislikes", () => {
+    const mix = (n = 6, others = 2) => {
+        const songIds: string[] = [];
+        const artistOf: Record<string, string> = {};
+        for (let i = 1; i <= n; i++) {
+            songIds.push(`a${i}`);
+            artistOf[`a${i}`] = "x";
+        }
+        for (let i = 1; i <= others; i++) {
+            songIds.push(`o${i}`);
+            artistOf[`o${i}`] = "y";
+        }
+        return { songIds: songIds.sort(), artistOf };
+    };
+
+    it("drops the rest of the artist on the third dislike, with a notice, and stamps them only once it closes", async () => {
+        const { songIds, artistOf } = mix();
+        const deck = setup(songIds, [], artistOf);
+        await deck.session.start();
+        await deck.session.dislike(); // a1
+        await deck.session.dislike(); // a2
+        expect(deck.session.snapshot().notice).toBeUndefined();
+        await deck.session.dislike(); // a3: the third
+
+        expect(deck.session.snapshot()).toMatchObject({
+            songId: "o1", position: 4, total: 5, notice: { kind: "artistSkip", artists: ["Artist X"], count: 3 },
+        });
+        expect(deck.port.loads()).toEqual(["a1", "a2", "a3", "o1"]);
+        await flush();
+        expect(deck.port.heard()).toEqual(["a1", "a2", "a3"]);
+
+        deck.session.dismissNotice();
+        await flush();
+        expect(deck.port.heard()).toEqual(["a1", "a2", "a3", "a4", "a5", "a6"]);
+        expect(deck.session.snapshot().notice).toBeUndefined();
+
+        await deck.session.next();
+        await deck.session.next();
+        expect(deck.port.loads()).toEqual(["a1", "a2", "a3", "o1", "o2", "o1"]); // lap 2 replays the quick skips only
+    });
+
+    it("needs the dislikes, not just heard songs", async () => {
+        const { songIds, artistOf } = mix();
+        const deck = setup(songIds, [], artistOf);
+        await deck.session.start();
+        await deck.session.dislike();
+        await deck.session.dislike();
+        await deck.play(25);
+        await deck.session.next(); // a3: heard, no verdict
+        expect(deck.session.snapshot()).toMatchObject({ songId: "a4", notice: undefined });
+    });
+
+    it("never skips an artist with a song kept in the mix", async () => {
+        const { songIds, artistOf } = mix();
+        const deck = setup(songIds, [], artistOf);
+        await deck.session.start();
+        await deck.session.keep(); // a1
+        await deck.session.next();
+        await deck.session.dislike();
+        await deck.session.dislike();
+        await deck.session.dislike(); // a4
+        expect(deck.session.snapshot()).toMatchObject({ songId: "a5", notice: undefined });
+    });
+
+    it("Undo puts them back, and the deck won't offer that artist again", async () => {
+        const { songIds, artistOf } = mix();
+        const deck = setup(songIds, [], artistOf);
+        await deck.session.start();
+        await deck.session.dislike();
+        await deck.session.dislike();
+        await deck.session.dislike();
+
+        await deck.session.undoArtistSkip();
+        await flush();
+        expect(deck.session.snapshot()).toMatchObject({ songId: "o1", position: 4, total: 8, notice: undefined });
+        expect(deck.port.declinedLists).toEqual([["x"]]);
+        expect(deck.port.heard()).toEqual(["a1", "a2", "a3"]);
+
+        // The songs were ahead of o1, so they come back right after it - the quick skip moves past o1 in lap 1.
+        await deck.session.next();
+        expect(deck.session.snapshot().songId).toBe("a4");
+        await deck.session.dislike(); // a fourth dislike: no new offer
+        expect(deck.session.snapshot()).toMatchObject({ songId: "a5", notice: undefined });
+    });
+
+    it("puts a skipped song the deck had already passed back right after the current one", async () => {
+        const { songIds, artistOf } = mix(4, 1);
+        const deck = setup(songIds, [], artistOf);
+        await deck.session.start();
+        await deck.session.next(); // a1: quick skip, waits for lap 2
+        await deck.session.dislike(); // a2
+        await deck.session.dislike(); // a3
+        await deck.session.dislike(); // a4: the third. a1 goes with it.
+        expect(deck.session.snapshot()).toMatchObject({ songId: "o1", notice: { kind: "artistSkip", count: 1 } });
+
+        await deck.session.undoArtistSkip();
+        await deck.session.next(); // o1: quick skip
+        expect(deck.session.snapshot().songId).toBe("a1");
+    });
+
+    it("skips them from the start in a mix that already gave up on the artist", async () => {
+        const { songIds, artistOf } = mix(5, 1);
+        const deck = setup(songIds.filter(id => !["a1", "a2", "a3"].includes(id)), [], artistOf);
+        deck.port.calls.push(...["a1", "a2", "a3"].map(songId => ({ kind: "rate" as const, songId, likeStatus: LikeStatus.Dislike })));
+        await deck.session.start();
+
+        expect(deck.session.snapshot()).toMatchObject({ songId: "o1", position: 1, total: 1, notice: { kind: "artistSkip", count: 2 } });
+        expect(deck.port.loads()).toEqual(["o1"]);
+    });
+
+    it("finishes when nothing else is left, keeps the notice over the summary, and Undo plays on", async () => {
+        const { songIds, artistOf } = mix(5, 0);
+        const deck = setup(songIds, [], artistOf);
+        await deck.session.start();
+        await deck.session.dislike();
+        await deck.session.dislike();
+        await deck.session.dislike();
+
+        expect(deck.session.snapshot()).toMatchObject({
+            finished: true, notice: { kind: "artistSkip", count: 2 },
+            summary: { disliked: 3, artistSkipped: 2, unheard: 0 },
+        });
+
+        await deck.session.undoArtistSkip();
+        expect(deck.session.snapshot()).toMatchObject({ finished: false, songId: "a4", summary: { artistSkipped: 0, unheard: 2 } });
+        expect(deck.port.loads().at(-1)).toBe("a4");
+    });
+
+    it("closing the deck lets the skip stand", async () => {
+        const { songIds, artistOf } = mix(4, 1);
+        const deck = setup(songIds, [], artistOf);
+        await deck.session.start();
+        await deck.session.dislike();
+        await deck.session.dislike();
+        await deck.session.dislike();
+
+        deck.session.close();
+        await flush();
+        expect(deck.port.heard()).toEqual(["a1", "a2", "a3", "a4"]);
+        await deck.session.undoArtistSkip(); // too late: nothing to undo
+        expect(deck.port.declinedLists).toEqual([]);
+    });
+
+    it("plays on when the lookup fails", async () => {
+        const { songIds, artistOf } = mix();
+        const deck = setup(songIds, [], artistOf);
+        deck.port.artistLookupFails = true;
+        await deck.session.start();
+        await deck.session.dislike();
+        await deck.session.dislike();
+        await deck.session.dislike();
+        expect(deck.session.snapshot()).toMatchObject({ songId: "a4", notice: undefined });
+    });
+
+    it("leaves skipped songs out of the quick-skip list, and Back steps over them", async () => {
+        const { songIds, artistOf } = mix(5, 1);
+        const deck = setup(songIds, [], artistOf);
+        await deck.session.start();
+        await deck.session.dislike(); // a1
+        await deck.session.next(); // a2: quick skip
+        expect(deck.port.stored()).toEqual(["a2"]);
+        await deck.session.dislike(); // a3
+        await deck.session.dislike(); // a4: the third. a2 and a5 go.
+        expect(deck.port.stored()).toEqual([]);
+        expect(deck.session.snapshot()).toMatchObject({ songId: "o1", notice: { kind: "artistSkip", count: 2 } });
+        await deck.session.previous(); // over a5
+        expect(deck.session.snapshot().songId).toBe("a4");
+    });
+});
+
 describe("an empty deck", () => {
     it("is finished from the start and loads nothing", async () => {
         const deck = setup([]);
@@ -560,8 +759,34 @@ describe("against the real database", () => {
             prefetch: () => undefined,
             inForeground: () => true,
             rememberQuickSkips: () => undefined,
+            findArtistSkips: () => getArtistSkips(db, USER, "mix"),
+            declineArtistSkips: () => undefined,
         };
     }
+
+    it("finds an artist given up on in the mix, and only in an audition mix (ShuffullApp#238)", async () => {
+        await db.insert(artistTable).values([{ artistId: "x", name: "Artist X" }, { artistId: "y", name: "Artist Y" }]);
+        for (const songId of ["e", "f"]) {
+            await db.insert(songTable).values({ songId, name: songId, fileExtension: "mp3", fileHash: `hash-${songId}`, exploratory: true });
+            await db.insert(playlistSongTable).values([{ playlistSongId: `mix-${songId}`, playlistId: "mix", songId }]);
+        }
+        await db.insert(songArtistTable).values(
+            ["a", "b", "c", "d", "e"].map(songId => ({ songArtistId: `sa-${songId}`, songId, artistId: "x" }))
+                .concat([{ songArtistId: "sa-f", songId: "f", artistId: "y" }]),
+        );
+        for (const songId of ["a", "b"]) {
+            await recordLikeStatus(db, USER, songId, LikeStatus.Dislike);
+        }
+        expect(await getArtistSkips(db, USER, "mix")).toEqual([]);
+
+        await recordLikeStatus(db, USER, "c", LikeStatus.Dislike);
+        await recordPlayed(db, USER, "d", new Date("2026-10-30T10:00:00Z"));
+        expect(await getArtistSkips(db, USER, "mix")).toEqual([{ artistId: "x", name: "Artist X", songIds: ["e"] }]);
+        expect(await getArtistSkips(db, USER, "mix", new Set(["x"]))).toEqual([]);
+
+        await db.update(playlistTable).set({ isExploratory: false });
+        expect(await getArtistSkips(db, USER, "mix")).toEqual([]);
+    });
 
     it("deals out the unheard songs in playlist order", async () => {
         await recordPlayed(db, USER, "b", new Date("2026-10-30T10:00:00Z"));

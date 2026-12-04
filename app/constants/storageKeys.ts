@@ -36,6 +36,10 @@ export const STORAGE_KEYS = {
     // `${AUDITION_QUICK_SKIPS_PREFIX}${userId}:${playlistId}` (services/audition/quickSkipStore). Removed once the
     // list is empty or the mix is deleted on this device. Never synced: a quick skip must not look like a listen.
     AUDITION_QUICK_SKIPS_PREFIX: "AUDITION_QUICK_SKIPS:",
+    // JSON string[]: the artists whose skip the user took back (Undo) in an audition mix, so the deck doesn't offer it
+    // again there (ShuffullApp#238). Keyed by `${AUDITION_DECLINED_ARTIST_SKIPS_PREFIX}${userId}:${playlistId}`
+    // (services/audition/quickSkipStore). Removed with the mix on this device. Never synced.
+    AUDITION_DECLINED_ARTIST_SKIPS_PREFIX: "AUDITION_DECLINED_ARTIST_SKIPS:",
     // This install's id, a UUID made on first launch (services/device, ShuffullApp#58). Never removed: logging out
     // keeps it, so the same install stays the same device across accounts and sessions.
     DEVICE_ID: "DEVICE_ID",

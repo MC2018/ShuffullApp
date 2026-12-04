@@ -1,11 +1,11 @@
 import { GenericDb } from "../GenericDb";
 import { Playlist, Song } from "../models";
-import { playlistSongTable, playlistTable, songTable, userSongTable } from "../schema";
+import { artistTable, playlistSongTable, playlistTable, songArtistTable, songTable, userSongTable } from "../schema";
 import { eq, inArray, and } from "drizzle-orm";
 import { generateId } from "@/app/tools/pure";
 import {
-    AuditionProgress, AuditionScope, auditionProgress, auditionScopePlaylistId, deriveAuditionRowState, isAuditionComplete,
-    shouldStopForFinishedAudition,
+    ArtistSkip, AuditionProgress, AuditionScope, auditionProgress, auditionScopePlaylistId, deriveAuditionRowState,
+    findArtistSkips, isAuditionComplete, shouldStopForFinishedAudition,
 } from "@/app/tools/audition";
 import { LikeStatus } from "@/app/enums";
 import { chunkIds } from "./_chunk";
@@ -128,6 +128,40 @@ export async function getAuditionDeckSongIds(db: GenericDb, userId: string, play
         .filter(r => deriveAuditionRowState(r.exploratory, (r.likeStatus ?? LikeStatus.Neutral) as LikeStatus, r.lastPlayed) === "unheard")
         .map(r => r.songId)
         .sort(); // by song id, the order the playlist screen lists them in
+}
+
+/**
+ * The artists an audition mix has given up on (findArtistSkips, ShuffullApp#238), each with their songs in it still
+ * unheard. Empty for a playlist that is not an audition (or not on this device): the rule is for auditions only.
+ * `declined` are artists the user took a skip back for in this mix.
+ */
+export async function getArtistSkips(
+    db: GenericDb, userId: string, playlistId: string, declined: ReadonlySet<string> = new Set(),
+): Promise<ArtistSkip[]> {
+    const playlist = await getPlaylist(db, playlistId);
+    if (!playlist?.isExploratory) {
+        return [];
+    }
+    const rows = await getPlaylistSongStates(db, userId, playlistId);
+    const credits = await db
+        .select({ songId: songArtistTable.songId, artistId: artistTable.artistId, name: artistTable.name })
+        .from(playlistSongTable)
+        .innerJoin(songArtistTable, eq(songArtistTable.songId, playlistSongTable.songId))
+        .innerJoin(artistTable, eq(artistTable.artistId, songArtistTable.artistId))
+        .where(eq(playlistSongTable.playlistId, playlistId));
+    const artistsBySong = new Map<string, { artistId: string; name: string }[]>();
+    for (const credit of credits) {
+        const artists = artistsBySong.get(credit.songId) ?? [];
+        artists.push({ artistId: credit.artistId, name: credit.name });
+        artistsBySong.set(credit.songId, artists);
+    }
+    return findArtistSkips(rows.map(r => ({
+        songId: r.songId,
+        exploratory: r.exploratory,
+        likeStatus: (r.likeStatus ?? LikeStatus.Neutral) as LikeStatus,
+        lastPlayed: r.lastPlayed,
+        artists: artistsBySong.get(r.songId) ?? [],
+    })), declined);
 }
 
 /**

@@ -19,8 +19,8 @@ import Skimmer from "@/app/components/music-control/atoms/Skimmer";
 import { AlbumArt, Button, Card, IconButton, MarqueeText, Screen, Text } from "@/app/components/ui";
 import { useTheme } from "@/app/theme";
 import { LikeStatus } from "@/app/enums";
-import { AuditionProgress, isAuditionComplete } from "@/app/tools/audition";
-import { AuditionSession, AuditionSummary } from "@/app/tools/auditionSession";
+import { ARTIST_SKIP_DISLIKES, AuditionProgress, isAuditionComplete } from "@/app/tools/audition";
+import { AuditionNotice, AuditionSession, AuditionSummary } from "@/app/tools/auditionSession";
 import { log } from "@/app/tools/log";
 
 // Audition mode (ShuffullApp#125): flip through a mix's unheard songs. Flick up for the next song, down for the one
@@ -37,6 +37,8 @@ const FLIP_PX = 80;
 // A fast flick changes song even when it is short.
 const FLIP_VELOCITY = 0.6;
 const LAP2_NOTICE_MS = 6_000;
+// Long enough to read the artist and reach Undo; the skip is only written once it closes.
+const ARTIST_SKIP_NOTICE_MS = 8_000;
 
 type Axis = "none" | "horizontal" | "vertical" | "blocked";
 
@@ -86,14 +88,24 @@ export default function AuditionScreen() {
         useCallback(() => () => void sessionRef.current?.pause(), []),
     );
 
-    // The lap-2 pop-up dismisses itself; the deck carries on playing underneath it.
+    // The pop-ups dismiss themselves; the deck carries on playing underneath. Closing an artist skip's is what
+    // writes it.
     useEffect(() => {
         if (snapshot?.notice == undefined) {
             return;
         }
-        const timer = setTimeout(() => sessionRef.current?.dismissNotice(), LAP2_NOTICE_MS);
+        const ms = snapshot.notice.kind === "artistSkip" ? ARTIST_SKIP_NOTICE_MS : LAP2_NOTICE_MS;
+        const timer = setTimeout(() => sessionRef.current?.dismissNotice(), ms);
         return () => clearTimeout(timer);
     }, [snapshot?.notice]);
+
+    const notice = snapshot?.notice != undefined ? (
+        <NoticeCard
+            notice={snapshot.notice}
+            onDismiss={() => sessionRef.current?.dismissNotice()}
+            onUndo={() => void sessionRef.current?.undoArtistSkip()}
+        />
+    ) : null;
 
     const header = (
         <View style={{ flexDirection: "row", alignItems: "center", gap: theme.space.sm, paddingVertical: theme.space.sm }}>
@@ -132,6 +144,7 @@ export default function AuditionScreen() {
             <Screen style={{ paddingBottom: insets.bottom + theme.space.lg }}>
                 {header}
                 <AuditionSummaryView db={db} playlist={playlist} summary={snapshot.summary} empty={snapshot.total === 0} />
+                {notice}
             </Screen>
         );
     }
@@ -164,20 +177,48 @@ export default function AuditionScreen() {
             <View style={{ marginTop: theme.space.sm }}>
                 <Skimmer showTimes />
             </View>
-            {snapshot.notice != undefined ? (
-                <Pressable
-                    onPress={() => sessionRef.current?.dismissNotice()}
-                    style={{ position: "absolute", left: theme.space.lg, right: theme.space.lg, top: 72 }}
-                >
-                    <Card>
+            {notice}
+        </Screen>
+    );
+}
+
+/** "A", "A and B", "A, B and C". */
+function joinNames(names: string[]): string {
+    return names.length <= 1 ? (names[0] ?? "") : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+}
+
+/** The pop-up over the deck: lap 2 starting, or an artist skipped with its Undo. A tap anywhere else on it closes it. */
+function NoticeCard({ notice, onDismiss, onUndo }: { notice: AuditionNotice; onDismiss: () => void; onUndo: () => void }) {
+    const theme = useTheme();
+    const songs = (count: number) => `${count} ${count === 1 ? "song" : "songs"}`;
+    return (
+        <Pressable
+            onPress={onDismiss}
+            accessibilityRole="button"
+            accessibilityHint="Closes this message"
+            style={{ position: "absolute", left: theme.space.lg, right: theme.space.lg, top: 72 }}
+        >
+            <Card>
+                {notice.kind === "lap2" ? (
+                    <>
                         <Text variant="bodyStrong">First pass done.</Text>
                         <Text variant="body" color="textMuted" style={{ marginTop: 2 }}>
-                            {`${snapshot.notice.count} ${snapshot.notice.count === 1 ? "song" : "songs"} you skipped quickly. Replaying ${snapshot.notice.count === 1 ? "it" : "them"} from the start.`}
+                            {`${songs(notice.count)} you skipped quickly. Replaying ${notice.count === 1 ? "it" : "them"} from the start.`}
                         </Text>
-                    </Card>
-                </Pressable>
-            ) : null}
-        </Screen>
+                    </>
+                ) : (
+                    <View style={{ flexDirection: "row", alignItems: "center", gap: theme.space.md }}>
+                        <View style={{ flex: 1 }}>
+                            <Text variant="bodyStrong">{`Skipped ${notice.count} more by ${joinNames(notice.artists)}`}</Text>
+                            <Text variant="body" color="textMuted" style={{ marginTop: 2 }}>
+                                {`You disliked ${ARTIST_SKIP_DISLIKES} and kept none. They count as heard.`}
+                            </Text>
+                        </View>
+                        <Button label="Undo" icon="arrow-undo" variant="ghost" onPress={onUndo} />
+                    </View>
+                )}
+            </Card>
+        </Pressable>
     );
 }
 
@@ -423,6 +464,9 @@ function AuditionSummaryView({ db, playlist, summary, empty }: {
         ["Disliked", summary.disliked],
         ["Passed", summary.passed],
     ];
+    if (summary.artistSkipped > 0) {
+        rows.push(["Skipped with their artist", summary.artistSkipped]);
+    }
     if (summary.unheard > 0) {
         rows.push(["Not heard yet", summary.unheard]);
     }
