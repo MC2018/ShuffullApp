@@ -19,6 +19,7 @@ interface Props {
 
 // Bottom sheet that adds/removes a song to/from the user's playlists. Each playlist shows a checkmark when the
 // song is already on it; tapping toggles membership (optimistic local update + server call, reverting on error).
+// Audition mixes are left out: they are server-made weekly cohorts, never hand-added to.
 // A field at the bottom creates a new playlist and adds the song to it. Server already persists all of this; the
 // next sync reconciles local state.
 export default function AddToPlaylistSheet({ songId, visible, onClose }: Props) {
@@ -36,7 +37,7 @@ export default function AddToPlaylistSheet({ songId, visible, onClose }: Props) 
         setLoading(true);
         try {
             const [pls, member] = await Promise.all([
-                DbQueries.getPlaylists(db, userId),
+                DbQueries.getAddablePlaylists(db, userId),
                 DbQueries.getPlaylistIdsContainingSong(db, songId),
             ]);
             setPlaylists(pls);

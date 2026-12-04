@@ -4,7 +4,7 @@ import { drizzle } from "drizzle-orm/better-sqlite3";
 import { eq } from "drizzle-orm";
 import type { SQLiteColumn, SQLiteTable } from "drizzle-orm/sqlite-core";
 import type { GenericDb } from "@/app/services/db/GenericDb";
-import { deletePlaylistAndPurge } from "@/app/services/db/queries/playlist";
+import { deletePlaylistAndPurge, getAddablePlaylists } from "@/app/services/db/queries/playlist";
 import { updateSongs } from "@/app/services/db/queries/song";
 import {
     playlistTable,
@@ -138,5 +138,20 @@ describe("deletePlaylistAndPurge", () => {
     it("is a no-op for a missing playlist", async () => {
         const purged = await deletePlaylistAndPurge(db, "nope");
         expect(purged).toHaveLength(0);
+    });
+});
+
+describe("getAddablePlaylists", () => {
+    it("leaves out audition mixes and other users' playlists", async () => {
+        const db = makeDb();
+        await addPlaylist(db, "mine", false);
+        await addPlaylist(db, "audition", true);
+        await db.insert(playlistTable).values([{
+            playlistId: "theirs", userId: "u2", name: "theirs", percentUntilReplayable: 0.9, version: new Date(), isExploratory: false,
+        }]);
+
+        const addable = await getAddablePlaylists(db, "u1");
+
+        expect(addable.map((p) => p.playlistId)).toEqual(["mine"]);
     });
 });
