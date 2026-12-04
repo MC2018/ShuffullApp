@@ -42,6 +42,15 @@ export async function getPlaylists(db: GenericDb, userId: string): Promise<Playl
     return await db.select().from(playlistTable).where(eq(playlistTable.userId, userId));
 }
 
+/**
+ * The playlists a user can add a song to by hand: everything except audition mixes. Those are server-made weekly
+ * cohorts of exploratory songs, and adding a library song to one would make it look like an unheard audition song.
+ */
+export async function getAddablePlaylists(db: GenericDb, userId: string): Promise<Playlist[]> {
+    return await db.select().from(playlistTable)
+        .where(and(eq(playlistTable.userId, userId), eq(playlistTable.isExploratory, false)));
+}
+
 export async function getPlaylist(db: GenericDb, playlistId: string): Promise<Playlist | undefined> {
     const result = await db.select().from(playlistTable).where(eq(playlistTable.playlistId, playlistId));
 
