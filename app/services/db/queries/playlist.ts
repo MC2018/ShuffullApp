@@ -9,7 +9,7 @@ import {
 } from "@/app/tools/audition";
 import { LikeStatus } from "@/app/enums";
 import { chunkIds } from "./_chunk";
-import { purgeSongs } from "./song";
+import { purgeSongs } from "./song";
 import { notHiddenAsDuplicate } from "./duplicateReport";
 
 export async function removeOldPlaylists(db: GenericDb, accessiblePlaylistIds: string[]): Promise<void> {
@@ -133,10 +133,11 @@ export async function getAuditionDeckSongIds(db: GenericDb, userId: string, play
 /**
  * The artists an audition mix has given up on (findArtistSkips, ShuffullApp#238), each with their songs in it still
  * unheard. Empty for a playlist that is not an audition (or not on this device): the rule is for auditions only.
- * `declined` are artists the user took a skip back for in this mix.
+ * `declined` are artists the user took a skip back for in this mix; `crossedBy` keeps only the artists that song's
+ * dislike just brought to the bar.
  */
 export async function getArtistSkips(
-    db: GenericDb, userId: string, playlistId: string, declined: ReadonlySet<string> = new Set(),
+    db: GenericDb, userId: string, playlistId: string, declined: ReadonlySet<string> = new Set(), crossedBy?: string,
 ): Promise<ArtistSkip[]> {
     const playlist = await getPlaylist(db, playlistId);
     if (!playlist?.isExploratory) {
@@ -161,7 +162,7 @@ export async function getArtistSkips(
         likeStatus: (r.likeStatus ?? LikeStatus.Neutral) as LikeStatus,
         lastPlayed: r.lastPlayed,
         artists: artistsBySong.get(r.songId) ?? [],
-    })), declined);
+    })), declined, crossedBy);
 }
 
 /**

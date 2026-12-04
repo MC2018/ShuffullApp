@@ -184,6 +184,14 @@ describe("findArtistSkips", () => {
         expect(findArtistSkips(rows).map(s => [s.artistId, s.songIds])).toEqual([["x", ["ux"]], ["y", ["uy"]]]);
     });
 
+    it("with crossedBy, names only the artists that song's dislike brought to exactly three", () => {
+        const rows = [...disliked(3, [x]), row("dy", [y], "disliked"), row("ux", [x], "unheard")];
+        expect(findArtistSkips(rows, new Set(), "d2").map(s => s.artistId)).toEqual(["x"]);
+        expect(findArtistSkips(rows, new Set(), "dy")).toEqual([]); // x crossed earlier
+        expect(findArtistSkips([...disliked(4), row("ux", [x], "unheard")], new Set(), "d3")).toEqual([]); // past the bar
+        expect(findArtistSkips(rows, new Set(), "ux")).toEqual([]); // not a dislike
+    });
+
     it("leaves out artists the user took the skip back for, and artists with nothing left", () => {
         expect(findArtistSkips([...disliked(3), row("u", [x], "unheard")], new Set(["x"]))).toEqual([]);
         expect(findArtistSkips([...disliked(4)])).toEqual([]);

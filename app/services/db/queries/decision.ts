@@ -7,6 +7,8 @@ import { generateId } from "@/app/tools/pure";
 import { addRequests, enqueueSongRetag } from "./request";
 import { getSong, markSongKept, markSongPromoted } from "./song";
 import { addUserSong, getUserSong, setUserSongLikeStatus, updateUserSongLastPlayed } from "./userSong";
+import { getArtistSkips } from "./playlist";
+import { ArtistSkip } from "@/app/tools/audition";
 
 // A user decision is its local state AND the outbox row that tells the server, written in one transaction. Written
 // apart, a crash or a failed insert between them left the song liked on the phone with nothing queued, so the server
@@ -62,30 +64,52 @@ export async function recordKeep(db: GenericDb, userId: string, songId: string):
  * starts; audition mode only once its heard rule is met.
  */
 export async function recordPlayed(db: GenericDb, userId: string, songId: string, playedAt: Date): Promise<UserSong> {
-    return await withTransaction(db, async tx => {
-        let userSong = await getUserSong(tx, userId, songId);
+    return await withTransaction(db, tx => stampPlayed(tx, userId, songId, playedAt));
+}
 
-        if (userSong == undefined) {
-            userSong = {
-                userId,
-                songId,
-                lastPlayed: playedAt,
-                version: playedAt,
-                likeStatus: LikeStatus.Neutral
-            };
-            await addUserSong(tx, userSong);
-        }
+/**
+ * The player's artist skip outside the deck (ShuffullApp#238): when the dislike of `dislikedSongId` was an artist's
+ * third in the audition mix `playlistId`, stamps the rest of theirs there heard, all in one transaction, and returns
+ * what it skipped. Right away, with no Undo: only the deck has a screen to offer one.
+ */
+export async function skipArtistsAfterDislike(
+    db: GenericDb, userId: string, playlistId: string, dislikedSongId: string, declined: ReadonlySet<string>, playedAt: Date,
+): Promise<ArtistSkip[]> {
+    const skips = await getArtistSkips(db, userId, playlistId, declined, dislikedSongId);
+    const songIds = [...new Set(skips.flatMap(skip => skip.songIds))];
+    if (songIds.length > 0) {
+        await withTransaction(db, async tx => {
+            for (const songId of songIds) {
+                await stampPlayed(tx, userId, songId, playedAt);
+            }
+        });
+    }
+    return skips;
+}
 
-        const updateSongLastPlayedRequest: UpdateSongLastPlayedRequest = {
-            requestId: generateId(),
+async function stampPlayed(tx: GenericDb, userId: string, songId: string, playedAt: Date): Promise<UserSong> {
+    let userSong = await getUserSong(tx, userId, songId);
+
+    if (userSong == undefined) {
+        userSong = {
+            userId,
+            songId,
             lastPlayed: playedAt,
-            songId: songId,
-            timeRequested: playedAt,
-            requestType: RequestType.UpdateSongLastPlayed,
-            userId: userId
+            version: playedAt,
+            likeStatus: LikeStatus.Neutral
         };
-        await updateUserSongLastPlayed(tx, userId, songId, playedAt);
-        await addRequests(tx, [updateSongLastPlayedRequest]);
-        return userSong;
-    });
+        await addUserSong(tx, userSong);
+    }
+
+    const updateSongLastPlayedRequest: UpdateSongLastPlayedRequest = {
+        requestId: generateId(),
+        lastPlayed: playedAt,
+        songId: songId,
+        timeRequested: playedAt,
+        requestType: RequestType.UpdateSongLastPlayed,
+        userId: userId
+    };
+    await updateUserSongLastPlayed(tx, userId, songId, playedAt);
+    await addRequests(tx, [updateSongLastPlayedRequest]);
+    return userSong;
 }

@@ -1060,7 +1060,7 @@ export async function applyLikeStatus(songId: string, likeStatus: LikeStatus) {
     // Playing an audition mix outside the deck: a third dislike of an artist skips the rest of theirs in it. The deck
     // does this itself, with Undo, so not while it is open.
     if (likeStatus === LikeStatus.Dislike && auditionController == undefined) {
-        forgotPick = await skipDislikedArtistsInScope(localSessionData.userId) || forgotPick;
+        forgotPick = await skipDislikedArtistsInScope(localSessionData.userId, songId) || forgotPick;
     }
     if (forgotPick) {
         scheduleLookaheadRefresh();
@@ -1077,29 +1077,27 @@ export async function applyLikeStatus(songId: string, likeStatus: LikeStatus) {
 }
 
 /**
- * For the normal player on an audition mix's scope (Play from the mix, outside the deck): stamps heard every unheard
- * song by an artist the mix has given up on (getArtistSkips, ShuffullApp#238), which takes them out of the unheard-only
- * pool. Right away, with no Undo: only the deck has a screen to offer one. Artists the user took a skip back for in
- * the deck stay. True when a lined-up pick was one of them. A failure skips nothing; the songs just play.
+ * For the normal player on an audition mix's scope (Play from the mix, outside the deck): when disliking `songId` was
+ * an artist's third dislike in the mix, stamps the rest of theirs heard (skipArtistsAfterDislike, ShuffullApp#238),
+ * which takes them out of the unheard-only pool. True when a lined-up pick was one of them. A failure skips nothing;
+ * the songs just play.
  */
-async function skipDislikedArtistsInScope(userId: string): Promise<boolean> {
+async function skipDislikedArtistsInScope(userId: string, songId: string): Promise<boolean> {
     try {
         const playlistId = auditionScopePlaylistId(await getSongFilters());
         if (playlistId == undefined) {
             return false;
         }
-        const skips = await DbQueries.getArtistSkips(db, userId, playlistId, await loadDeclinedArtistSkips(userId, playlistId));
-        const songIds = [...new Set(skips.flatMap(skip => skip.songIds))];
-        if (songIds.length === 0) {
+        const declined = await loadDeclinedArtistSkips(userId, playlistId);
+        const skips = await DbQueries.skipArtistsAfterDislike(db, userId, playlistId, songId, declined, new Date());
+        if (skips.length === 0) {
             return false;
         }
-        const now = Date.now();
         let forgotPick = false;
-        for (const [i, songId] of songIds.entries()) {
-            await DbQueries.recordPlayed(db, userId, songId, new Date(now + i));
-            forgotPick = lookahead.forget(songId) || forgotPick;
+        for (const skippedId of skips.flatMap(skip => skip.songIds)) {
+            forgotPick = lookahead.forget(skippedId) || forgotPick;
         }
-        log.info("audition", `skipped ${songIds.length} more by ${skips.map(skip => skip.name).join(", ")}`);
+        log.info("audition", `skipped the rest of ${skips.map(skip => skip.name).join(", ")}`);
         useSongStateRevision.getState().bump();
         return forgotPick;
     } catch (e) {

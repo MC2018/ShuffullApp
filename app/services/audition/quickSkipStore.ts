@@ -41,7 +41,7 @@ export function saveQuickSkips(userId: string, playlistId: string, songIds: stri
 }
 
 /** Drops the mix's lists (quick skips and declined artist skips), for a mix deleted on this device. */
-export function forgetQuickSkips(userId: string, playlistId: string): void {
+export function forgetMixLists(userId: string, playlistId: string): void {
     queue(quickSkipsKey(userId, playlistId), []);
     queue(declinedArtistSkipsKey(userId, playlistId), []);
 }
@@ -59,7 +59,11 @@ export function saveDeclinedArtistSkips(userId: string, playlistId: string, arti
     queue(declinedArtistSkipsKey(userId, playlistId), artistIds);
 }
 
-/** The artists whose skip was taken back in this mix. Unreadable counts as none: the skip is offered again, with Undo. */
+/**
+ * The artists whose skip was taken back in this mix, on this device. Unreadable counts as none: the deck offers the
+ * skip again, with Undo. (The player outside the deck acts only on the dislike that reaches the bar, so it never
+ * re-applies one taken back.)
+ */
 export async function loadDeclinedArtistSkips(userId: string, playlistId: string): Promise<Set<string>> {
     return new Set(await load(declinedArtistSkipsKey(userId, playlistId)));
 }

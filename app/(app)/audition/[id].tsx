@@ -187,38 +187,40 @@ function joinNames(names: string[]): string {
     return names.length <= 1 ? (names[0] ?? "") : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
 }
 
-/** The pop-up over the deck: lap 2 starting, or an artist skipped with its Undo. A tap anywhere else on it closes it. */
+/**
+ * The pop-up over the deck: lap 2 starting (tap it to close), or an artist skipped, with Undo and a close button of
+ * its own. Closing that one is what commits the skip, so it is never the whole card: a screen reader reaches Undo.
+ */
 function NoticeCard({ notice, onDismiss, onUndo }: { notice: AuditionNotice; onDismiss: () => void; onUndo: () => void }) {
     const theme = useTheme();
-    const songs = (count: number) => `${count} ${count === 1 ? "song" : "songs"}`;
+    const position = { position: "absolute", left: theme.space.lg, right: theme.space.lg, top: 72 } as const;
+    if (notice.kind === "lap2") {
+        return (
+            <Pressable onPress={onDismiss} accessibilityRole="button" accessibilityHint="Closes this message" style={position}>
+                <Card>
+                    <Text variant="bodyStrong">First pass done.</Text>
+                    <Text variant="body" color="textMuted" style={{ marginTop: 2 }}>
+                        {`${notice.count} ${notice.count === 1 ? "song" : "songs"} you skipped quickly. Replaying ${notice.count === 1 ? "it" : "them"} from the start.`}
+                    </Text>
+                </Card>
+            </Pressable>
+        );
+    }
     return (
-        <Pressable
-            onPress={onDismiss}
-            accessibilityRole="button"
-            accessibilityHint="Closes this message"
-            style={{ position: "absolute", left: theme.space.lg, right: theme.space.lg, top: 72 }}
-        >
+        <View style={position}>
             <Card>
-                {notice.kind === "lap2" ? (
-                    <>
-                        <Text variant="bodyStrong">First pass done.</Text>
+                <View style={{ flexDirection: "row", alignItems: "center", gap: theme.space.sm }}>
+                    <View style={{ flex: 1 }}>
+                        <Text variant="bodyStrong">{`Skipped ${notice.count} more by ${joinNames(notice.artists)}`}</Text>
                         <Text variant="body" color="textMuted" style={{ marginTop: 2 }}>
-                            {`${songs(notice.count)} you skipped quickly. Replaying ${notice.count === 1 ? "it" : "them"} from the start.`}
+                            {`${ARTIST_SKIP_DISLIKES}+ dislikes, nothing liked or kept. They count as heard.`}
                         </Text>
-                    </>
-                ) : (
-                    <View style={{ flexDirection: "row", alignItems: "center", gap: theme.space.md }}>
-                        <View style={{ flex: 1 }}>
-                            <Text variant="bodyStrong">{`Skipped ${notice.count} more by ${joinNames(notice.artists)}`}</Text>
-                            <Text variant="body" color="textMuted" style={{ marginTop: 2 }}>
-                                {`You disliked ${ARTIST_SKIP_DISLIKES} and kept none. They count as heard.`}
-                            </Text>
-                        </View>
-                        <Button label="Undo" icon="arrow-undo" variant="ghost" onPress={onUndo} />
                     </View>
-                )}
+                    <Button label="Undo" icon="arrow-undo" variant="ghost" onPress={onUndo} />
+                    <IconButton name="close" accessibilityLabel="Close; the skip stands" onPress={onDismiss} />
+                </View>
             </Card>
-        </Pressable>
+        </View>
     );
 }
 

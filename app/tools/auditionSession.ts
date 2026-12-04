@@ -113,7 +113,7 @@ type SongProgress = {
     likeStatus: LikeStatus;
     kept: boolean;
     // Out of the deck because its artist was given up on (ShuffullApp#238). Stamped heard only once the skip is
-    // settled; until then Undo puts it back as if nothing happened.
+    // settled; until then Undo puts it back where it would have played.
     artistSkipped: boolean;
 };
 
@@ -134,7 +134,7 @@ export type AuditionSummary = {
  */
 export type AuditionNotice = { kind: "lap2"; count: number } | { kind: "artistSkip"; artists: string[]; count: number };
 
-type PendingArtistSkip = { artistIds: string[]; songIds: string[] };
+type PendingArtistSkip = { artists: { artistId: string; name: string }[]; songIds: string[] };
 
 export interface AuditionSnapshot {
     songId: string | undefined;
@@ -330,6 +330,7 @@ export class AuditionSession {
     like(): Promise<void> {
         return this.run(async () => {
             await this.rateCurrent(LikeStatus.Like);
+            await this.recheckArtistSkip();
             await this.advance("verdict");
         });
     }
@@ -355,6 +356,7 @@ export class AuditionSession {
             }
             const loved = this.songs.get(entry.songId)!.likeStatus === LikeStatus.Love;
             await this.rateCurrent(loved ? LikeStatus.Neutral : LikeStatus.Love);
+            await this.recheckArtistSkip();
         });
     }
 
@@ -366,7 +368,10 @@ export class AuditionSession {
         if (likeStatus === LikeStatus.Dislike) {
             return this.dislike();
         }
-        return this.run(() => this.rateCurrent(likeStatus));
+        return this.run(async () => {
+            await this.rateCurrent(likeStatus);
+            await this.recheckArtistSkip();
+        });
     }
 
     /** The bookmark button: Keep through the normal path. One-way, and it stays on the song. */
@@ -384,6 +389,7 @@ export class AuditionSession {
             this.markHeard(entry.songId);
             this.emit();
             await this.write(() => this.port.keep(entry.songId));
+            await this.recheckArtistSkip();
         });
     }
 
@@ -443,7 +449,7 @@ export class AuditionSession {
             if (this.notice?.kind === "artistSkip") {
                 this.notice = undefined;
             }
-            for (const artistId of pending.artistIds) {
+            for (const { artistId } of pending.artists) {
                 this.declined.add(artistId);
             }
             this.port.declineArtistSkips([...this.declined]);
@@ -587,8 +593,7 @@ export class AuditionSession {
             log.warn("audition", "could not look for artists to skip:", error);
             return;
         }
-        const artistIds: string[] = [];
-        const artists: string[] = [];
+        const artists: { artistId: string; name: string }[] = [];
         const songIds = new Set<string>();
         for (const skip of skips) {
             if (this.declined.has(skip.artistId)) {
@@ -603,8 +608,7 @@ export class AuditionSession {
             if (fresh.length === 0) {
                 continue;
             }
-            artistIds.push(skip.artistId);
-            artists.push(skip.name);
+            artists.push({ artistId: skip.artistId, name: skip.name });
             fresh.forEach(songId => songIds.add(songId));
         }
         if (songIds.size === 0) {
@@ -615,10 +619,49 @@ export class AuditionSession {
         for (const songId of songIds) {
             this.songs.get(songId)!.artistSkipped = true;
         }
-        this.pendingSkip = { artistIds, songIds: [...songIds] };
-        this.notice = { kind: "artistSkip", artists, count: songIds.size };
-        log.info("audition", `skipping ${songIds.size} more by ${artists.join(", ")}`);
+        this.pendingSkip = { artists, songIds: [...songIds] };
+        this.notice = { kind: "artistSkip", artists: artists.map(a => a.name), count: songIds.size };
+        log.info("audition", `skipping ${songIds.size} more by ${artists.map(a => a.name).join(", ")}`);
         this.rememberQuickSkips();
+        this.emit();
+    }
+
+    /**
+     * A rating or Keep landed while a skip is still on screen: asks the rule again, and puts back any song it no longer
+     * skips (the user liked or kept one of that artist's songs, say). Unlike Undo, the artist isn't declined. A failed
+     * lookup leaves the skip as it is.
+     */
+    private async recheckArtistSkip() {
+        const pending = this.pendingSkip;
+        if (pending == undefined) {
+            return;
+        }
+        let skips: ArtistSkip[];
+        try {
+            skips = await this.port.findArtistSkips();
+        } catch (error) {
+            log.warn("audition", "could not look for artists to skip:", error);
+            return;
+        }
+        const still = new Map(skips.map(skip => [skip.artistId, new Set(skip.songIds)]));
+        const artists = pending.artists.filter(a => still.has(a.artistId));
+        const songIds = pending.songIds.filter(songId => artists.some(a => still.get(a.artistId)!.has(songId)));
+        if (songIds.length === pending.songIds.length) {
+            return;
+        }
+        const released = pending.songIds.filter(songId => !songIds.includes(songId));
+        for (const songId of released) {
+            this.songs.get(songId)!.artistSkipped = false;
+        }
+        this.pendingSkip = songIds.length > 0 ? { artists, songIds } : undefined;
+        if (this.notice?.kind === "artistSkip") {
+            this.notice = this.pendingSkip == undefined
+                ? undefined
+                : { kind: "artistSkip", artists: artists.map(a => a.name), count: songIds.length };
+        }
+        this.restorePassedEntries(released);
+        this.rememberQuickSkips();
+        this.prefetchAhead();
         this.emit();
     }
 
@@ -642,7 +685,10 @@ export class AuditionSession {
         const insertAfterCurrent = !this.finished;
         const aheadFrom = insertAfterCurrent ? this.index + 1 : this.entries.length;
         const ahead = new Set(this.entries.slice(aheadFrom).map(e => e.songId));
-        const passed = new Set(songIds.filter(songId => !ahead.has(songId)));
+        // A song passed in lap 1 while still unheard was a quick skip. Until lap 2 is dealt it stays where it was:
+        // lap 2 deals it (or the remembered list does, in a later deck), and a second place would play it twice more.
+        const waitsForLap2 = (songId: string) => !this.lap2Built && this.songs.get(songId)!.quickSkippedInLap1;
+        const passed = new Set(songIds.filter(songId => !ahead.has(songId) && !waitsForLap2(songId)));
         const lapOf = new Map<string, 1 | 2>();
         const kept: Entry[] = [];
         let index = this.index;
@@ -657,10 +703,10 @@ export class AuditionSession {
             }
             kept.push(entry);
         });
-        // A song waiting for lap 2 has no place yet. Once lap 2 is dealt it goes in as lap 2; before that, lap 2 deals it.
+        // Once lap 2 is dealt without it, a song goes back in as lap 2.
         const restored: Entry[] = [];
         for (const songId of passed) {
-            const lap = lapOf.get(songId) ?? (this.lap2Built ? 2 : undefined);
+            const lap = this.lap2Built ? 2 : lapOf.get(songId);
             if (lap != undefined) {
                 restored.push({ songId, lap });
             }

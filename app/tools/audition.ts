@@ -113,8 +113,14 @@ export type ArtistSkip = { artistId: string; name: string; songIds: string[] };
  * each with the songs of theirs still unheard. A song with several artists is left alone when any of them has a song
  * liked or kept in the mix: a song featuring an artist you like still plays. `declined` are artists the user took back a
  * skip for in this mix. Artists with nothing left to skip are left out.
+ *
+ * `crossedBy` narrows it to the artists that the dislike of that song just brought to exactly ARTIST_SKIP_DISLIKES:
+ * the player outside the deck acts only then, so an artist past the bar already (a skip taken back in the deck,
+ * maybe on another device) isn't skipped again with no Undo.
  */
-export function findArtistSkips(rows: ArtistSkipRow[], declined: ReadonlySet<string> = new Set()): ArtistSkip[] {
+export function findArtistSkips(
+    rows: ArtistSkipRow[], declined: ReadonlySet<string> = new Set(), crossedBy?: string,
+): ArtistSkip[] {
     const dislikes = new Map<string, number>();
     const names = new Map<string, string>();
     const liked = new Set<string>();
@@ -131,9 +137,15 @@ export function findArtistSkips(rows: ArtistSkipRow[], declined: ReadonlySet<str
         }
     });
 
+    const crossing = crossedBy == undefined
+        ? undefined
+        : new Set(rows.find(row => row.songId === crossedBy && row.likeStatus === LikeStatus.Dislike)?.artists.map(a => a.artistId));
     const skips: ArtistSkip[] = [];
     for (const [artistId, count] of dislikes) {
         if (count < ARTIST_SKIP_DISLIKES || liked.has(artistId) || declined.has(artistId)) {
+            continue;
+        }
+        if (crossing != undefined && (!crossing.has(artistId) || count !== ARTIST_SKIP_DISLIKES)) {
             continue;
         }
         const songIds = rows
