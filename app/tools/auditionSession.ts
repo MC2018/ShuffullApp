@@ -1,5 +1,6 @@
 import { LikeStatus } from "@/app/enums";
 import type { ListenEndReason } from "@/app/services/db/models";
+import { ArtistSkip } from "./audition";
 import { log } from "./log";
 
 // Audition mode (ShuffullApp#125): a flip-through deck over an audition mix's unheard songs. This module is the
@@ -72,6 +73,13 @@ export interface AuditionPort {
      * a DB write: a quick skip must not make a song look heard.
      */
     rememberQuickSkips(songIds: string[]): void;
+    /**
+     * The artists this mix has given up on, with their unheard songs (findArtistSkips, ShuffullApp#238), leaving out
+     * the ones the user took a skip back for.
+     */
+    findArtistSkips(): Promise<ArtistSkip[]>;
+    /** Keeps the artists whose skip the user took back, with the whole list each time, so the mix won't offer it again. */
+    declineArtistSkips(artistIds: string[]): void;
 }
 
 /**
@@ -104,6 +112,9 @@ type SongProgress = {
     quickSkippedInLap1: boolean;
     likeStatus: LikeStatus;
     kept: boolean;
+    // Out of the deck because its artist was given up on (ShuffullApp#238). Stamped heard only once the skip is
+    // settled; until then Undo puts it back where it would have played.
+    artistSkipped: boolean;
 };
 
 export type AuditionSummary = {
@@ -112,10 +123,18 @@ export type AuditionSummary = {
     loved: number;
     disliked: number;
     passed: number;
+    /** Skipped with the rest of an artist the user disliked three songs by. */
+    artistSkipped: number;
     unheard: number;
 };
 
-export type AuditionNotice = { kind: "lap2"; count: number };
+/**
+ * `artistSkip`: the deck just dropped `count` songs by `artists`. They are stamped heard once the notice is settled
+ * (dismissed, timed out, replaced, or the deck closed), and Undo before then puts them back.
+ */
+export type AuditionNotice = { kind: "lap2"; count: number } | { kind: "artistSkip"; artists: string[]; count: number };
+
+type PendingArtistSkip = { artists: { artistId: string; name: string }[]; songIds: string[] };
 
 export interface AuditionSnapshot {
     songId: string | undefined;
@@ -149,6 +168,10 @@ export class AuditionSession {
     private writes: Promise<void> = Promise.resolve();
     // The quick-skip list last handed to the port, joined, so an unchanged list isn't written again.
     private remembered: string | undefined;
+    // An artist skip on screen with its Undo, not yet stamped.
+    private pendingSkip: PendingArtistSkip | undefined;
+    // Artists whose skip was taken back, so this deck doesn't offer it again (the port keeps them for the next).
+    private readonly declined = new Set<string>();
 
     /**
      * `songIds` are the mix's unheard songs, so none of them has a rating or a Keep yet. `quickSkipped` are the ones
@@ -175,6 +198,7 @@ export class AuditionSession {
                 quickSkippedInLap1: skipped.has(songId),
                 likeStatus: LikeStatus.Neutral,
                 kept: false,
+                artistSkipped: false,
             });
         }
         // Only remembered songs left: the first pass is already done, so go straight to lap 2.
@@ -192,10 +216,13 @@ export class AuditionSession {
     snapshot(): AuditionSnapshot {
         const entry = this.current();
         const progress = entry ? this.songs.get(entry.songId) : undefined;
+        // Songs skipped with their artist are out of the count, so "Song 5 of 30" doesn't jump past them.
+        const playable = (e: Entry) => !this.songs.get(e.songId)!.artistSkipped;
+        const total = this.entries.filter(playable).length;
         return {
             songId: entry?.songId,
-            position: Math.min(this.index + 1, this.entries.length),
-            total: this.entries.length,
+            position: Math.min(this.entries.slice(0, this.index + 1).filter(playable).length, total),
+            total,
             lap: entry?.lap ?? (this.lap2Built && this.entries.length > this.lap1Length ? 2 : 1),
             finished: this.finished,
             notice: this.notice,
@@ -218,6 +245,14 @@ export class AuditionSession {
 
     start(): Promise<void> {
         return this.run(async () => {
+            // A mix that already gave up on an artist (rated elsewhere, or in an earlier deck) skips them from the off.
+            if (!this.finished) {
+                await this.checkArtistSkips();
+                if (!this.settleIndex()) {
+                    await this.finish();
+                    return;
+                }
+            }
             // Drops remembered ids that are no longer in the deck (heard elsewhere, or gone from the mix).
             this.rememberQuickSkips();
             if (!this.finished) {
@@ -279,8 +314,13 @@ export class AuditionSession {
             }
             this.leaveCurrent();
             await this.port.endListen("previous");
-            if (this.index > 0) {
-                this.index--;
+            // Back to the last song still in the deck, past any skipped with their artist; on the first, replay it.
+            let back = this.index - 1;
+            while (back >= 0 && this.isArtistSkipped(back)) {
+                back--;
+            }
+            if (back >= 0) {
+                this.index = back;
             }
             await this.loadCurrent();
         });
@@ -290,14 +330,19 @@ export class AuditionSession {
     like(): Promise<void> {
         return this.run(async () => {
             await this.rateCurrent(LikeStatus.Like);
+            await this.recheckArtistSkip();
             await this.advance("verdict");
         });
     }
 
-    /** Swipe left. Counts as heard at once, and moves on - once: the player's own skip-on-dislike stays out of it. */
+    /**
+     * Swipe left. Counts as heard at once, and moves on - once: the player's own skip-on-dislike stays out of it. If
+     * that was the artist's third dislike in the mix, the rest of theirs leave the deck before it moves on.
+     */
     dislike(): Promise<void> {
         return this.run(async () => {
             await this.rateCurrent(LikeStatus.Dislike);
+            await this.checkArtistSkips();
             await this.advance("verdict");
         });
     }
@@ -311,6 +356,7 @@ export class AuditionSession {
             }
             const loved = this.songs.get(entry.songId)!.likeStatus === LikeStatus.Love;
             await this.rateCurrent(loved ? LikeStatus.Neutral : LikeStatus.Love);
+            await this.recheckArtistSkip();
         });
     }
 
@@ -322,7 +368,10 @@ export class AuditionSession {
         if (likeStatus === LikeStatus.Dislike) {
             return this.dislike();
         }
-        return this.run(() => this.rateCurrent(likeStatus));
+        return this.run(async () => {
+            await this.rateCurrent(likeStatus);
+            await this.recheckArtistSkip();
+        });
     }
 
     /** The bookmark button: Keep through the normal path. One-way, and it stays on the song. */
@@ -340,6 +389,7 @@ export class AuditionSession {
             this.markHeard(entry.songId);
             this.emit();
             await this.write(() => this.port.keep(entry.songId));
+            await this.recheckArtistSkip();
         });
     }
 
@@ -375,11 +425,56 @@ export class AuditionSession {
         });
     }
 
+    /** Closes the notice. For an artist skip that settles it: the songs are stamped heard and Undo is gone. */
     dismissNotice(): void {
-        if (this.notice != undefined) {
-            this.notice = undefined;
-            this.emit();
+        if (this.notice == undefined) {
+            return;
         }
+        this.notice = undefined;
+        this.settleArtistSkip();
+        this.emit();
+    }
+
+    /**
+     * Takes the artist skip on screen back: its songs return to the deck, any already passed right after the song
+     * playing now (or, on a finished deck, as the next to play), and the mix won't offer that artist's skip again.
+     */
+    undoArtistSkip(): Promise<void> {
+        return this.run(async () => {
+            const pending = this.pendingSkip;
+            if (pending == undefined) {
+                return;
+            }
+            this.pendingSkip = undefined;
+            if (this.notice?.kind === "artistSkip") {
+                this.notice = undefined;
+            }
+            for (const { artistId } of pending.artists) {
+                this.declined.add(artistId);
+            }
+            this.port.declineArtistSkips([...this.declined]);
+            for (const songId of pending.songIds) {
+                this.songs.get(songId)!.artistSkipped = false;
+            }
+            const wasFinished = this.finished;
+            this.restorePassedEntries(pending.songIds);
+            this.rememberQuickSkips();
+            if (wasFinished && this.index < this.entries.length) {
+                this.finished = false;
+                await this.loadCurrent();
+            } else {
+                this.prefetchAhead();
+                this.emit();
+            }
+        });
+    }
+
+    /** The deck is closing: an artist skip still on screen stands, so its songs are stamped now. */
+    close(): void {
+        if (this.notice?.kind === "artistSkip") {
+            this.notice = undefined;
+        }
+        this.settleArtistSkip();
     }
 
     private run(task: () => Promise<void>): Promise<void> {
@@ -464,6 +559,163 @@ export class AuditionSession {
         }
     }
 
+    private isArtistSkipped(index: number): boolean {
+        const entry = this.entries[index];
+        return entry != undefined && this.songs.get(entry.songId)!.artistSkipped;
+    }
+
+    /**
+     * Moves the index off songs skipped with their artist, into lap 2 when lap 1 runs out. False when nothing is left
+     * to play.
+     */
+    private settleIndex(): boolean {
+        while (this.isArtistSkipped(this.index)) {
+            this.index++;
+        }
+        if (this.index >= this.entries.length && !this.lap2Built) {
+            this.buildLap2();
+            while (this.isArtistSkipped(this.index)) {
+                this.index++;
+            }
+        }
+        return this.index < this.entries.length;
+    }
+
+    /**
+     * Asks the port which artists the mix has given up on, and takes their unheard songs out of the deck with a notice
+     * offering Undo. A skip already on screen is settled first. A failed lookup skips nothing: the songs just play.
+     */
+    private async checkArtistSkips() {
+        let skips: ArtistSkip[];
+        try {
+            skips = await this.port.findArtistSkips();
+        } catch (error) {
+            log.warn("audition", "could not look for artists to skip:", error);
+            return;
+        }
+        const artists: { artistId: string; name: string }[] = [];
+        const songIds = new Set<string>();
+        for (const skip of skips) {
+            if (this.declined.has(skip.artistId)) {
+                continue;
+            }
+            // Only songs this deck still has to play: never one already rated, kept or heard in it.
+            const fresh = skip.songIds.filter(songId => {
+                const progress = this.songs.get(songId);
+                return progress != undefined && !progress.heard && !progress.artistSkipped && !progress.kept
+                    && progress.likeStatus === LikeStatus.Neutral && !songIds.has(songId);
+            });
+            if (fresh.length === 0) {
+                continue;
+            }
+            artists.push({ artistId: skip.artistId, name: skip.name });
+            fresh.forEach(songId => songIds.add(songId));
+        }
+        if (songIds.size === 0) {
+            return;
+        }
+        // One skip on screen at a time: the one before stands.
+        this.settleArtistSkip();
+        for (const songId of songIds) {
+            this.songs.get(songId)!.artistSkipped = true;
+        }
+        this.pendingSkip = { artists, songIds: [...songIds] };
+        this.notice = { kind: "artistSkip", artists: artists.map(a => a.name), count: songIds.size };
+        log.info("audition", `skipping ${songIds.size} more by ${artists.map(a => a.name).join(", ")}`);
+        this.rememberQuickSkips();
+        this.emit();
+    }
+
+    /**
+     * A rating or Keep landed while a skip is still on screen: asks the rule again, and puts back any song it no longer
+     * skips (the user liked or kept one of that artist's songs, say). Unlike Undo, the artist isn't declined. A failed
+     * lookup leaves the skip as it is.
+     */
+    private async recheckArtistSkip() {
+        const pending = this.pendingSkip;
+        if (pending == undefined) {
+            return;
+        }
+        let skips: ArtistSkip[];
+        try {
+            skips = await this.port.findArtistSkips();
+        } catch (error) {
+            log.warn("audition", "could not look for artists to skip:", error);
+            return;
+        }
+        const still = new Map(skips.map(skip => [skip.artistId, new Set(skip.songIds)]));
+        const artists = pending.artists.filter(a => still.has(a.artistId));
+        const songIds = pending.songIds.filter(songId => artists.some(a => still.get(a.artistId)!.has(songId)));
+        if (songIds.length === pending.songIds.length) {
+            return;
+        }
+        const released = pending.songIds.filter(songId => !songIds.includes(songId));
+        for (const songId of released) {
+            this.songs.get(songId)!.artistSkipped = false;
+        }
+        this.pendingSkip = songIds.length > 0 ? { artists, songIds } : undefined;
+        if (this.notice?.kind === "artistSkip") {
+            this.notice = this.pendingSkip == undefined
+                ? undefined
+                : { kind: "artistSkip", artists: artists.map(a => a.name), count: songIds.length };
+        }
+        this.restorePassedEntries(released);
+        this.rememberQuickSkips();
+        this.prefetchAhead();
+        this.emit();
+    }
+
+    /** Stamps the pending artist skip's songs heard, which is what takes them out of the mix for good. */
+    private settleArtistSkip() {
+        const pending = this.pendingSkip;
+        if (pending == undefined) {
+            return;
+        }
+        this.pendingSkip = undefined;
+        for (const songId of pending.songIds) {
+            this.markHeard(songId);
+        }
+    }
+
+    /**
+     * Puts back, once each, the restored songs the deck had already moved past: right after the current song, or at
+     * the end of a finished deck. Songs still ahead keep their place. `songIds` are in deal order.
+     */
+    private restorePassedEntries(songIds: string[]) {
+        const insertAfterCurrent = !this.finished;
+        const aheadFrom = insertAfterCurrent ? this.index + 1 : this.entries.length;
+        const ahead = new Set(this.entries.slice(aheadFrom).map(e => e.songId));
+        // A song passed in lap 1 while still unheard was a quick skip. Until lap 2 is dealt it stays where it was:
+        // lap 2 deals it (or the remembered list does, in a later deck), and a second place would play it twice more.
+        const waitsForLap2 = (songId: string) => !this.lap2Built && this.songs.get(songId)!.quickSkippedInLap1;
+        const passed = new Set(songIds.filter(songId => !ahead.has(songId) && !waitsForLap2(songId)));
+        const lapOf = new Map<string, 1 | 2>();
+        const kept: Entry[] = [];
+        let index = this.index;
+        this.entries.forEach((entry, i) => {
+            const isCurrent = insertAfterCurrent && i === this.index;
+            if (i < aheadFrom && !isCurrent && passed.has(entry.songId)) {
+                lapOf.set(entry.songId, entry.lap);
+                if (i < this.index) {
+                    index--;
+                }
+                return;
+            }
+            kept.push(entry);
+        });
+        // Once lap 2 is dealt without it, a song goes back in as lap 2.
+        const restored: Entry[] = [];
+        for (const songId of passed) {
+            const lap = this.lap2Built ? 2 : lapOf.get(songId);
+            if (lap != undefined) {
+                restored.push({ songId, lap });
+            }
+        }
+        kept.splice(insertAfterCurrent ? index + 1 : kept.length, 0, ...restored);
+        this.entries.splice(0, this.entries.length, ...kept);
+        this.index = insertAfterCurrent ? index : kept.length - restored.length;
+    }
+
     private async advance(reason: "skip" | "verdict" | "ended") {
         const entry = this.current();
         if (entry == undefined) {
@@ -489,11 +741,7 @@ export class AuditionSession {
         }
 
         this.index++;
-        if (this.index >= this.entries.length && !this.lap2Built) {
-            this.buildLap2();
-        }
-
-        if (this.index >= this.entries.length) {
+        if (!this.settleIndex()) {
             await this.finish();
             return;
         }
@@ -501,11 +749,14 @@ export class AuditionSession {
         await this.loadCurrent();
     }
 
-    /** The songs still waiting for lap 2: quick-skipped on the first pass, in this deck or an earlier one, and unheard. */
+    /**
+     * The songs still waiting for lap 2: quick-skipped on the first pass, in this deck or an earlier one, unheard, and
+     * not skipped with their artist.
+     */
     private pendingQuickSkips(): string[] {
         return this.order.filter(songId => {
             const progress = this.songs.get(songId)!;
-            return progress.quickSkippedInLap1 && !progress.heard;
+            return progress.quickSkippedInLap1 && !progress.heard && !progress.artistSkipped;
         });
     }
 
@@ -514,7 +765,10 @@ export class AuditionSession {
         const lap2 = this.pendingQuickSkips().map(songId => ({ songId, lap: 2 as const }));
         if (lap2.length > 0) {
             this.entries.push(...lap2);
-            this.notice = { kind: "lap2", count: lap2.length };
+            // An artist skip's notice carries its Undo, so it isn't replaced; the header says "Second pass" anyway.
+            if (this.notice?.kind !== "artistSkip") {
+                this.notice = { kind: "lap2", count: lap2.length };
+            }
         }
     }
 
@@ -531,7 +785,10 @@ export class AuditionSession {
     private async finish() {
         this.finished = true;
         this.index = this.entries.length;
-        this.notice = undefined;
+        // An artist skip's notice stays over the summary, so it can still be undone.
+        if (this.notice?.kind !== "artistSkip") {
+            this.notice = undefined;
+        }
         this.port.prefetch([]);
         this.emit();
         await this.port.pause();
@@ -543,12 +800,19 @@ export class AuditionSession {
             return;
         }
         this.emit();
-        this.port.prefetch(this.entries.slice(this.index + 1, this.index + 1 + PREFETCH_AHEAD).map(e => e.songId));
+        this.prefetchAhead();
         await this.port.load(entry.songId, entry.lap === 1 && this.port.inForeground() ? "startPoint" : "top");
     }
 
+    private prefetchAhead() {
+        const ahead = this.entries.slice(this.index + 1)
+            .filter(e => !this.songs.get(e.songId)!.artistSkipped)
+            .slice(0, PREFETCH_AHEAD);
+        this.port.prefetch(ahead.map(e => e.songId));
+    }
+
     private summary(): AuditionSummary {
-        const summary: AuditionSummary = { kept: 0, liked: 0, loved: 0, disliked: 0, passed: 0, unheard: 0 };
+        const summary: AuditionSummary = { kept: 0, liked: 0, loved: 0, disliked: 0, passed: 0, artistSkipped: 0, unheard: 0 };
         for (const progress of this.songs.values()) {
             if (progress.likeStatus === LikeStatus.Love) {
                 summary.loved++;
@@ -558,6 +822,8 @@ export class AuditionSession {
                 summary.disliked++;
             } else if (progress.kept) {
                 summary.kept++;
+            } else if (progress.artistSkipped) {
+                summary.artistSkipped++;
             } else if (progress.heard) {
                 summary.passed++;
             } else {

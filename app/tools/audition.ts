@@ -89,3 +89,73 @@ export function shouldStopForFinishedAudition(
         && inProgressPlaylistId === scopePlaylistId
         && isAuditionComplete(progressNow);
 }
+
+/**
+ * Dislikes of one artist inside one audition mix after which the rest of that artist's songs in it are skipped
+ * (ShuffullApp#238). Counted per mix only: every new mix gives an artist a fresh chance.
+ */
+export const ARTIST_SKIP_DISLIKES = 3;
+
+/** One song of an audition mix, with everything the artist-skip rule reads. */
+export type ArtistSkipRow = {
+    songId: string;
+    exploratory: boolean;
+    likeStatus: LikeStatus;
+    lastPlayed: Date | null | undefined;
+    artists: { artistId: string; name: string }[];
+};
+
+/** An artist the mix has given up on, and their songs in it that are still unheard. */
+export type ArtistSkip = { artistId: string; name: string; songIds: string[] };
+
+/**
+ * The artists in one audition mix with ARTIST_SKIP_DISLIKES or more disliked songs and nothing liked, loved or kept,
+ * each with the songs of theirs still unheard. A song with several artists is left alone when any of them has a song
+ * liked or kept in the mix: a song featuring an artist you like still plays. `declined` are artists the user took back a
+ * skip for in this mix. Artists with nothing left to skip are left out.
+ *
+ * `crossedBy` narrows it to the artists that the dislike of that song just brought to exactly ARTIST_SKIP_DISLIKES:
+ * the player outside the deck acts only then, so an artist past the bar already (a skip taken back in the deck,
+ * maybe on another device) isn't skipped again with no Undo.
+ */
+export function findArtistSkips(
+    rows: ArtistSkipRow[], declined: ReadonlySet<string> = new Set(), crossedBy?: string,
+): ArtistSkip[] {
+    const dislikes = new Map<string, number>();
+    const names = new Map<string, string>();
+    const liked = new Set<string>();
+    const states = rows.map(row => deriveAuditionRowState(row.exploratory, row.likeStatus, row.lastPlayed));
+    rows.forEach((row, i) => {
+        for (const artist of row.artists) {
+            names.set(artist.artistId, artist.name);
+            if (row.likeStatus === LikeStatus.Dislike) {
+                dislikes.set(artist.artistId, (dislikes.get(artist.artistId) ?? 0) + 1);
+            }
+            if (states[i] === "liked" || states[i] === "kept") {
+                liked.add(artist.artistId);
+            }
+        }
+    });
+
+    const crossing = crossedBy == undefined
+        ? undefined
+        : new Set(rows.find(row => row.songId === crossedBy && row.likeStatus === LikeStatus.Dislike)?.artists.map(a => a.artistId));
+    const skips: ArtistSkip[] = [];
+    for (const [artistId, count] of dislikes) {
+        if (count < ARTIST_SKIP_DISLIKES || liked.has(artistId) || declined.has(artistId)) {
+            continue;
+        }
+        if (crossing != undefined && (!crossing.has(artistId) || count !== ARTIST_SKIP_DISLIKES)) {
+            continue;
+        }
+        const songIds = rows
+            .filter((row, i) => states[i] === "unheard"
+                && row.artists.some(a => a.artistId === artistId)
+                && !row.artists.some(a => liked.has(a.artistId)))
+            .map(row => row.songId);
+        if (songIds.length > 0) {
+            skips.push({ artistId, name: names.get(artistId)!, songIds });
+        }
+    }
+    return skips;
+}

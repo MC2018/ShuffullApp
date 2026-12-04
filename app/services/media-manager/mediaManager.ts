@@ -26,6 +26,8 @@ import {
 import { AppState, Platform } from "react-native";
 import { createSerialLock } from "../../tools/serialLock";
 import { auditionStartSeconds, AuditionStart } from "../../tools/auditionSession";
+import { auditionScopePlaylistId } from "../../tools/audition";
+import { loadDeclinedArtistSkips } from "../audition/quickSkipStore";
 import { withPlayNextFirst } from "../../tools/playNext";
 import { playerSetupOptions } from "../../tools/playerSetup";
 import { isBackground, waitForDuration, watchForeground } from "../../tools/foregroundWatch";
@@ -1054,7 +1056,13 @@ export async function applyLikeStatus(songId: string, likeStatus: LikeStatus) {
     }
 
     // A disliked song is out of the shuffle, so a pick lined up for it is no longer what skip() would play.
-    if (likeStatus === LikeStatus.Dislike && lookahead.forget(songId)) {
+    let forgotPick = likeStatus === LikeStatus.Dislike && lookahead.forget(songId);
+    // Playing an audition mix outside the deck: a third dislike of an artist skips the rest of theirs in it. The deck
+    // does this itself, with Undo, so not while it is open.
+    if (likeStatus === LikeStatus.Dislike && auditionController == undefined) {
+        forgotPick = await skipDislikedArtistsInScope(localSessionData.userId, songId) || forgotPick;
+    }
+    if (forgotPick) {
         scheduleLookaheadRefresh();
     }
 
@@ -1065,6 +1073,36 @@ export async function applyLikeStatus(songId: string, likeStatus: LikeStatus) {
     const isPlaying = playbackState === State.Playing || playbackState === State.Buffering || playbackState === State.Loading;
     if (shouldSkipOnDislike(isActiveSong, likeStatus, isPlaying, auditionController != undefined)) {
         await skipFrom(songId, "skipped");
+    }
+}
+
+/**
+ * For the normal player on an audition mix's scope (Play from the mix, outside the deck): when disliking `songId` was
+ * an artist's third dislike in the mix, stamps the rest of theirs heard (skipArtistsAfterDislike, ShuffullApp#238),
+ * which takes them out of the unheard-only pool. True when a lined-up pick was one of them. A failure skips nothing;
+ * the songs just play.
+ */
+async function skipDislikedArtistsInScope(userId: string, songId: string): Promise<boolean> {
+    try {
+        const playlistId = auditionScopePlaylistId(await getSongFilters());
+        if (playlistId == undefined) {
+            return false;
+        }
+        const declined = await loadDeclinedArtistSkips(userId, playlistId);
+        const skips = await DbQueries.skipArtistsAfterDislike(db, userId, playlistId, songId, declined, new Date());
+        if (skips.length === 0) {
+            return false;
+        }
+        let forgotPick = false;
+        for (const skippedId of skips.flatMap(skip => skip.songIds)) {
+            forgotPick = lookahead.forget(skippedId) || forgotPick;
+        }
+        log.info("audition", `skipped the rest of ${skips.map(skip => skip.name).join(", ")}`);
+        useSongStateRevision.getState().bump();
+        return forgotPick;
+    } catch (e) {
+        log.warn("audition", "could not skip disliked artists", e);
+        return false;
     }
 }
 

@@ -4,7 +4,7 @@ import { GenericDb } from "../db/GenericDb";
 import DbQueries from "../db/queries";
 import { MediaManager } from "../media-manager";
 import { AuditionController, useActiveSong } from "../media-manager/mediaManager";
-import { loadQuickSkips, saveQuickSkips } from "./quickSkipStore";
+import { loadDeclinedArtistSkips, loadQuickSkips, saveDeclinedArtistSkips, saveQuickSkips } from "./quickSkipStore";
 import { AuditionPort, AuditionSession, AuditionSnapshot } from "@/app/tools/auditionSession";
 import { log } from "@/app/tools/log";
 
@@ -30,7 +30,7 @@ let generation = 0;
 
 // The player functions that do NOT route back into the deck: the routed ones (play, skip, previous) would call
 // the session again and wait on themselves.
-const playerPort: Omit<AuditionPort, "rememberQuickSkips"> = {
+const playerPort: Omit<AuditionPort, "rememberQuickSkips" | "findArtistSkips" | "declineArtistSkips"> = {
     load: (songId, start) => MediaManager.playAuditionSong(songId, start),
     endListen: reason => MediaManager.endAuditionListen(reason),
     resume: () => MediaManager.auditionResume(),
@@ -74,7 +74,13 @@ export async function startAuditionMode(db: GenericDb, playlistId: string, signa
         return undefined;
     }
 
-    const port: AuditionPort = { ...playerPort, rememberQuickSkips: ids => saveQuickSkips(userId, playlistId, ids) };
+    const port: AuditionPort = {
+        ...playerPort,
+        rememberQuickSkips: ids => saveQuickSkips(userId, playlistId, ids),
+        findArtistSkips: async () =>
+            DbQueries.getArtistSkips(db, userId, playlistId, await loadDeclinedArtistSkips(userId, playlistId)),
+        declineArtistSkips: artistIds => saveDeclinedArtistSkips(userId, playlistId, artistIds),
+    };
     const session = new AuditionSession(songIds, port, Date.now, quickSkipped);
     const controller: AuditionController = {
         resume: () => session.resume(),
@@ -108,6 +114,8 @@ export async function stopAuditionMode(): Promise<void> {
     // Settles the clock of the song on screen, so time heard right up to leaving still counts.
     current.session.onPlaybackState(false);
     current.session.tick();
+    // An artist skip left on screen without Undo stands.
+    current.session.close();
     useAuditionMode.setState({ snapshot: undefined });
     await MediaManager.endAuditionMode(current.controller);
 }
