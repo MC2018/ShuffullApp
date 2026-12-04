@@ -9,7 +9,7 @@ import {
 } from "@/app/tools/audition";
 import { LikeStatus } from "@/app/enums";
 import { chunkIds } from "./_chunk";
-import { purgeSongs } from "./song";
+import { purgeSongs } from "./song";
 import { notHiddenAsDuplicate } from "./duplicateReport";
 
 export async function removeOldPlaylists(db: GenericDb, accessiblePlaylistIds: string[]): Promise<void> {
