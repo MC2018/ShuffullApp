@@ -61,9 +61,9 @@ function song(id: string, exploratory: boolean): Song {
     };
 }
 
-async function addPlaylist(db: GenericDb, playlistId: string, isExploratory: boolean) {
+async function addPlaylist(db: GenericDb, playlistId: string, isExploratory: boolean, userId = "u1") {
     await db.insert(playlistTable).values([{
-        playlistId, userId: "u1", name: playlistId, percentUntilReplayable: 0.9, version: new Date(), isExploratory,
+        playlistId, userId, name: playlistId, percentUntilReplayable: 0.9, version: new Date(), isExploratory,
     }]);
 }
 
@@ -146,9 +146,7 @@ describe("getAddablePlaylists", () => {
         const db = makeDb();
         await addPlaylist(db, "mine", false);
         await addPlaylist(db, "audition", true);
-        await db.insert(playlistTable).values([{
-            playlistId: "theirs", userId: "u2", name: "theirs", percentUntilReplayable: 0.9, version: new Date(), isExploratory: false,
-        }]);
+        await addPlaylist(db, "theirs", false, "u2");
 
         const addable = await getAddablePlaylists(db, "u1");
 

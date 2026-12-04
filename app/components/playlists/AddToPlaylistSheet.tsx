@@ -20,6 +20,7 @@ interface Props {
 // Bottom sheet that adds/removes a song to/from the user's playlists. Each playlist shows a checkmark when the
 // song is already on it; tapping toggles membership (optimistic local update + server call, reverting on error).
 // Audition mixes are left out: they are server-made weekly cohorts, never hand-added to.
+// That also means a song can't be removed from one here; deleting the mix is the way out of it.
 // A field at the bottom creates a new playlist and adds the song to it. Server already persists all of this; the
 // next sync reconciles local state.
 export default function AddToPlaylistSheet({ songId, visible, onClose }: Props) {
