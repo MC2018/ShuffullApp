@@ -5,15 +5,26 @@
  * just finished is at the very END. Selection therefore takes a WINDOW off the front:
  *
  *   - if there are never-played songs, the window is exactly those (hear new music first);
- *   - otherwise it is the least-recently-played 30%.
+ *   - otherwise it is the least-recently-played 10%, but never fewer than 3 songs (ShuffullApp#240).
  *
  * The window is what stops repeats: it can never reach the tail, so the song that just played is not a
  * candidate for the next one. Extracted from mediaManager so that property is testable - mediaManager imports
  * react-native-track-player and cannot be loaded in a unit test.
  */
 
-/** Fraction of the pool considered when everything has been played at least once. */
-const LEAST_RECENTLY_PLAYED_FRACTION = 0.3;
+/**
+ * Fraction of the pool considered when everything has been played at least once. Smaller means a song waits
+ * longer before it can come back: at 10% a song needs about 90% of the pool to play first. (It was 30% until
+ * ShuffullApp#240, which let songs in a big genre jam repeat noticeably early.)
+ */
+const LEAST_RECENTLY_PLAYED_FRACTION = 0.1;
+
+/**
+ * The smallest window once anything has been played. Without it, any pool under 20 songs gets a window of 1 at
+ * 10%, and a window of 1 always takes the oldest song: the playlist would replay in exactly the same order
+ * every loop, which is not a shuffle. 3 is what those small pools got under the old 30%.
+ */
+const MIN_PLAYED_WINDOW = 3;
 
 /** A candidate as returned by getFilteredSong: id plus when the user last played it (null = never). */
 export interface ShuffleCandidate {
@@ -69,7 +80,7 @@ export function shuffleWindowSize(candidates: readonly ShuffleCandidate[]): numb
     // Otherwise keep the window off the tail, which is the most recently played song - including it is exactly
     // how a song repeats itself. The lower bound of 1 matters for a single-song pool, where excluding the tail
     // would leave nothing at all; there the only honest answer is to replay it.
-    return Math.max(1, Math.min(window, candidates.length - 1));
+    return Math.max(1, Math.min(Math.max(window, MIN_PLAYED_WINDOW), candidates.length - 1));
 }
 
 /**
