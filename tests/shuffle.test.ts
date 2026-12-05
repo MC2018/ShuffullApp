@@ -108,7 +108,7 @@ describe("shuffle window", () => {
     it("waits for about 90% of a large played-through pool before a song can return", () => {
         // ShuffullApp#240: a big genre jam repeated songs too early at 30%. getFilteredSong caps the pool at 500.
         expect(shuffleWindowSize(pool(0, 500))).toBe(50);
-        expect(shuffleWindowSize(pool(0, 662))).toBe(66);
+        expect(shuffleWindowSize(pool(0, 250))).toBe(25);
     });
 
     it("keeps a small played-through playlist shuffled rather than in a fixed loop", () => {
@@ -117,6 +117,15 @@ describe("shuffle window", () => {
         expect(shuffleWindowSize(pool(0, 15))).toBe(3);
         expect(shuffleWindowSize(pool(0, 4))).toBe(3);   // still never the just-played tail
         expect(shuffleWindowSize(pool(0, 2))).toBe(1);
+    });
+
+    it("still plays a newly added song next in a small playlist", () => {
+        // The floor of 3 is for fully played pools only; it must not let re-listens crowd out a new song.
+        for (const candidates of [pool(1, 4), pool(2, 5)]) {
+            for (let r = 0; r < 1; r += 0.01) {
+                expect(selectNextSong(candidates, () => r)!.startsWith("new-")).toBe(true);
+            }
+        }
     });
 
     it("uses the whole pool only while nothing has been played", () => {
