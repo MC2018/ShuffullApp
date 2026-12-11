@@ -1,5 +1,8 @@
 import type { PlayerOptions } from "react-native-track-player";
 
+/** The fork's `androidWakeMode` values are 0 none, 1 local (CPU only), 2 network (CPU and Wi-Fi). */
+export const ANDROID_WAKE_MODE_NETWORK = 2;
+
 /**
  * What the player is set up with, once per process (mediaManager's initTrackPlayer passes `Platform.OS`).
  *
@@ -21,9 +24,6 @@ import type { PlayerOptions } from "react-native-track-player";
  * `player.play()` when the interruption ends - which doesn't know the user had paused before the call, so it would
  * start a song they had stopped.
  */
-/** The fork's `androidWakeMode` values are 0 none, 1 local (CPU only), 2 network (CPU and Wi-Fi). */
-export const ANDROID_WAKE_MODE_NETWORK = 2;
-
 export function playerSetupOptions(os: string): PlayerOptions {
     return {
         autoHandleInterruptions: os === "android",

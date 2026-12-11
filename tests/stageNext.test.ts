@@ -204,6 +204,8 @@ describe("mediaManager wiring (ShuffullApp#242)", () => {
         const restart = body("adoptAfterRestartLocked");
         expect(restart).toContain("movedOnWhileAway(");
         expect(restart).toContain("adoptMovedOnLocked(");
+        // After a restart the in-memory queue is empty, so a play-next song can't be told from a pick: no scope check.
+        expect(restart).toMatch(/adoptMovedOnLocked\([\s\S]*?\}, false\)/);
     });
 
     it("takes a song off the queue the same way for a skip and for an adopted song", () => {

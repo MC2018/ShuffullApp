@@ -1745,12 +1745,14 @@ async function adoptAfterRestartLocked() {
 
         const isLocal = typeof loaded.url === "string" && loaded.url.startsWith("file:");
         log.info("player", `the player moved on to ${loaded.id} while no JS ran; adopting it`);
+        // The queue lives in memory, so a fresh context can't tell a play-next song from a pick. A play-next song may
+        // be from outside the scope, so the pick's eligibility check would wrongly move past it: it isn't checked.
         await adoptMovedOnLocked({
             songId: loaded.id,
             from: queue.includes(loaded.id) ? "queue" : "pick",
             isLocal,
             streamUrl: isLocal || typeof loaded.url !== "string" ? undefined : loaded.url,
-        });
+        }, false);
     } catch (e) {
         log.warn("player", "could not adopt the song the player moved on to", e);
     }
@@ -1760,10 +1762,11 @@ async function adoptAfterRestartLocked() {
  * Records a song the player has already moved on to as the new current song, as skip() would have: the finished
  * song's listen ends as finished, the song is taken off the queue or the lookahead, and startNewSong does the rest
  * without loading it again. A pick that may no longer play (hidden as a duplicate, or gone from the scope since it was
- * staged) is moved past at once, as skip() would have, which takes a fresh pick.
+ * staged) is moved past at once, as skip() would have, which takes a fresh pick. `checkPick` false skips that check,
+ * for a song whose source isn't known (adoptAfterRestartLocked).
  */
-async function adoptMovedOnLocked(preloaded: StagedTrack) {
-    if (preloaded.from === "pick" && !(await isShuffleEligible(preloaded.songId))) {
+async function adoptMovedOnLocked(preloaded: StagedTrack, checkPick = true) {
+    if (checkPick && preloaded.from === "pick" && !(await isShuffleEligible(preloaded.songId))) {
         log.info("player", `staged ${preloaded.songId} may no longer play; moving past it`);
         await skipLocked("finished");
         return;
