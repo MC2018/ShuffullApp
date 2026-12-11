@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { playerSetupOptions } from "@/app/tools/playerSetup";
+import { ANDROID_WAKE_MODE_NETWORK, playerSetupOptions } from "@/app/tools/playerSetup";
 
 // mediaManager imports native modules and can't load here, so its call site is checked as text.
 const mediaManagerSource = readFileSync(
@@ -19,7 +19,7 @@ describe("player setup (ShuffullApp#23)", () => {
     });
 
     it("keeps the CPU and Wi-Fi awake while playing on Android (ShuffullApp#242)", () => {
-        expect(playerSetupOptions("android").androidWakeMode).toBe(2);
+        expect(playerSetupOptions("android").androidWakeMode).toBe(ANDROID_WAKE_MODE_NETWORK);
         expect(playerSetupOptions("ios")).not.toHaveProperty("androidWakeMode");
     });
 

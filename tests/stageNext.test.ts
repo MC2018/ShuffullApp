@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { isStagedAlready, planStage, shouldAdopt, StageInput, StagedTrack } from "@/app/tools/stageNext";
+import {
+    isStagedAlready, movedOnWhileAway, planStage, RestartTracks, samePlan, shouldAdopt, StageInput, StagedTrack,
+} from "@/app/tools/stageNext";
 
 /**
  * ShuffullApp#242: with the screen off, the phone could sleep in the gap between one song ending and JS loading the
@@ -113,6 +115,49 @@ describe("shouldAdopt", () => {
     });
 });
 
+describe("samePlan", () => {
+    it("matches the same song from the same source, and nothing with nothing", () => {
+        expect(samePlan({ songId: "a", from: "pick" }, { songId: "a", from: "pick" })).toBe(true);
+        expect(samePlan(undefined, undefined)).toBe(true);
+    });
+
+    it("tells apart another song, another source, or a plan gone", () => {
+        expect(samePlan({ songId: "a", from: "pick" }, { songId: "b", from: "pick" })).toBe(false);
+        expect(samePlan({ songId: "a", from: "pick" }, { songId: "a", from: "queue" })).toBe(false);
+        expect(samePlan({ songId: "a", from: "pick" }, undefined)).toBe(false);
+    });
+});
+
+describe("movedOnWhileAway", () => {
+    const away: RestartTracks = {
+        recordedSongId: "finished",
+        loadedTrackId: "next",
+        previousTrackId: "finished",
+        auditionOpen: false,
+        auditionInProgress: false,
+    };
+
+    it("adopts the staged song the player moved on to while JS was gone", () => {
+        expect(movedOnWhileAway(away)).toBe(true);
+    });
+
+    it("leaves the recorded song alone while the player is still on it", () => {
+        expect(movedOnWhileAway({ ...away, loadedTrackId: "finished", previousTrackId: undefined })).toBe(false);
+    });
+
+    it("leaves a track that didn't follow the recorded song, such as an audition deck song", () => {
+        expect(movedOnWhileAway({ ...away, previousTrackId: undefined })).toBe(false);
+        expect(movedOnWhileAway({ ...away, previousTrackId: "other" })).toBe(false);
+    });
+
+    it("leaves audition mode, and a cold start with nothing loaded or recorded, alone", () => {
+        expect(movedOnWhileAway({ ...away, auditionOpen: true })).toBe(false);
+        expect(movedOnWhileAway({ ...away, auditionInProgress: true })).toBe(false);
+        expect(movedOnWhileAway({ ...away, loadedTrackId: undefined })).toBe(false);
+        expect(movedOnWhileAway({ ...away, recordedSongId: undefined })).toBe(false);
+    });
+});
+
 // mediaManager imports native modules and can't load here, so its wiring is checked as text.
 const source = readFileSync(path.resolve(__dirname, "../app/services/media-manager/mediaManager.ts"), "utf8");
 
@@ -132,9 +177,38 @@ describe("mediaManager wiring (ShuffullApp#242)", () => {
         expect(body("adoptStagedLocked")).toContain("shouldAdopt(");
     });
 
-    it("stages under the transport lock after each lookahead refresh", () => {
-        expect(body("refreshLookaheadOnce")).toContain("transportLock.run(stageNextLocked)");
-        expect(body("stageNextLocked")).toContain("planStage(");
+    it("stages after each lookahead refresh, taking the transport lock only for the swap", () => {
+        const refresh = body("refreshLookaheadOnce");
+        expect(refresh).toContain("await stageNext()");
+        // With the lookahead off, what is staged comes down before the prefetcher can drop its file.
+        expect(refresh.indexOf("await stageNext()")).toBeLessThan(refresh.indexOf("prefetcher.want([])"));
+        const stage = body("stageNext");
+        expect(stage).toContain("transportLock.run(");
+        expect(stage).toContain("samePlan(");
+        expect(stage.indexOf("isShuffleEligible(")).toBeLessThan(stage.indexOf("transportLock.run("));
+        expect(stage.indexOf("resolveTrack(")).toBeLessThan(stage.indexOf("transportLock.run("));
+        expect(body("currentStagePlan")).toContain("planStage(");
+    });
+
+    it("moves past a staged pick that may no longer play, and restages when a song changes", () => {
+        const adopt = body("adoptMovedOnLocked");
+        expect(adopt).toContain("isShuffleEligible(");
+        expect(adopt).toContain("skipLocked(");
+        expect(body("adoptStagedLocked")).toContain("adoptMovedOnLocked(");
+        expect(body("watchSongStateForStaging")).toContain("useSongStateRevision.subscribe(");
+        expect(body("setup")).toContain("watchSongStateForStaging()");
+    });
+
+    it("adopts the song a player moved on to while JS was restarting", () => {
+        expect(body("setup")).toContain("transportLock.run(adoptAfterRestartLocked)");
+        const restart = body("adoptAfterRestartLocked");
+        expect(restart).toContain("movedOnWhileAway(");
+        expect(restart).toContain("adoptMovedOnLocked(");
+    });
+
+    it("takes a song off the queue the same way for a skip and for an adopted song", () => {
+        expect(body("skipLocked")).toContain("takeFromQueue(");
+        expect(body("adoptMovedOnLocked")).toContain("takeFromQueue(");
     });
 
     it("forgets what was staged whenever the player's tracks are cleared", () => {

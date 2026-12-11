@@ -97,3 +97,34 @@ export function shouldAdopt(change: TrackChange, state: {
         && change.trackId !== state.activeSongId
         && change.lastTrackId === state.activeSongId;
 }
+
+/** Whether two plans name the same song from the same source (both nothing counts as the same). */
+export function samePlan(a: StagePlan | undefined, b: StagePlan | undefined): boolean {
+    return a?.songId === b?.songId && a?.from === b?.from;
+}
+
+export interface RestartTracks {
+    /** The song the database records as current, which a fresh JS context starts from. */
+    recordedSongId: string | undefined;
+    /** The track the player is on now. */
+    loadedTrackId: string | undefined;
+    /** The track just before it in the player's queue. */
+    previousTrackId: string | undefined;
+    auditionOpen: boolean;
+    auditionInProgress: boolean;
+}
+
+/**
+ * After a JS restart: whether the player moved on by itself to a song staged behind the recorded one while no JS was
+ * listening, so the fresh context must adopt it. The finished song is still in the player's queue just before it (only
+ * adoption takes it out). Anything else the player holds, such as an audition deck song, was never staged and is left
+ * to the restart's usual handling.
+ */
+export function movedOnWhileAway(tracks: RestartTracks): boolean {
+    return !tracks.auditionOpen
+        && !tracks.auditionInProgress
+        && tracks.recordedSongId != undefined
+        && tracks.loadedTrackId != undefined
+        && tracks.loadedTrackId !== tracks.recordedSongId
+        && tracks.previousTrackId === tracks.recordedSongId;
+}
