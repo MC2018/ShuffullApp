@@ -259,7 +259,8 @@ describe("the media manager", () => {
 
     it("recovers the last run's listens at the end of setup(), once the player is ready, under the transport lock", () => {
         expect(setupBody).not.toContain("listenRecorder.recover(");
-        expect(setupBody).toMatch(/\} finally \{[\s\S]*void playerReady\s*\.catch\([^\n]*\)\s*\.then\(\(\) => transportLock\.run\(recoverListensForRestart\)\);\s*\}$/);
+        // Then adopts a song the player moved on to while no JS ran (ShuffullApp#242), once the listens are settled.
+        expect(setupBody).toMatch(/\} finally \{[\s\S]*void playerReady\s*\.catch\([^\n]*\)\s*\.then\(\(\) => transportLock\.run\(recoverListensForRestart\)\)\s*\.then\(\(\) => transportLock\.run\(adoptAfterRestartLocked\)\);\s*\}$/);
         // Scheduled whether or not the lines before it threw, so the gate on openListenForResume always opens.
         expect(setupBody.indexOf("try {")).toBeLessThan(setupBody.indexOf("await loadPrefetchSetting()"));
         expect(setupBody.indexOf("setSongId(currentlyPlayingSong.songId)")).toBeLessThan(setupBody.indexOf("recoverListensForRestart"));
