@@ -73,6 +73,7 @@ export class StorePrefetcher implements Prefetcher {
     private running = false;
     private rerun = false;
     private idle: Promise<void> = Promise.resolve();
+    private readyListeners = new Set<(songId: string) => void>();
 
     constructor(private readonly store: PrefetchStore, private readonly capBytes = PREFETCH_CACHE_CAP_BYTES) {
         this.ready = store.clear().catch(e => log.warn("prefetch", "could not empty the cache", e));
@@ -123,6 +124,11 @@ export class StorePrefetcher implements Prefetcher {
         }
 
         return { audioUri: entry.audioUri, artUri: entry.artUri };
+    }
+
+    onReady(listener: (songId: string) => void): () => void {
+        this.readyListeners.add(listener);
+        return () => this.readyListeners.delete(listener);
     }
 
     /** Resolves once the fetch loop has nothing left to do. For tests; the app never waits on the cache. */
@@ -235,6 +241,13 @@ export class StorePrefetcher implements Prefetcher {
 
             this.cached.set(song.songId, { ...stored, song, songId: song.songId, fetchedAt: Date.now(), played: false });
             log.info("prefetch", `ready ${song.songId}: ${(stored.bytes / 1024 / 1024).toFixed(1)} MB in ${Date.now() - startedAt} ms`);
+            for (const listener of this.readyListeners) {
+                try {
+                    listener(song.songId);
+                } catch (e) {
+                    log.warn("prefetch", "a ready listener failed", e);
+                }
+            }
         } catch (e) {
             if (!job.abort.signal.aborted) {
                 log.warn("prefetch", `fetching ${song.songId} failed; it will stream`, e);
