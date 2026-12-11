@@ -13,6 +13,10 @@ import type { PlayerOptions } from "react-native-track-player";
  * it pauses when another app takes the audio for good, pauses and resumes around a call, and lowers the volume for
  * a short sound such as a notification or a navigation prompt.
  *
+ * `androidWakeMode: 2` (NETWORK, ShuffullApp#242) makes ExoPlayer hold a partial wake lock and a Wi-Fi lock while it
+ * plays or buffers. The fork's default is none, so with the screen off a streamed song could stall on a sleeping
+ * radio. ExoPlayer drops both locks itself when playback pauses or ends, so this costs nothing while idle.
+ *
  * iOS keeps it off. The system already pauses playback on an interruption there, and all the flag adds is a native
  * `player.play()` when the interruption ends - which doesn't know the user had paused before the call, so it would
  * start a song they had stopped.
@@ -20,5 +24,6 @@ import type { PlayerOptions } from "react-native-track-player";
 export function playerSetupOptions(os: string): PlayerOptions {
     return {
         autoHandleInterruptions: os === "android",
+        ...(os === "android" ? { androidWakeMode: 2 } : {}),
     };
 }

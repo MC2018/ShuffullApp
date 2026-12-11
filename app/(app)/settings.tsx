@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Platform, ScrollView, Switch, View } from "react-native";
+import { AppState, Platform, ScrollView, Switch, View } from "react-native";
 import { router } from "expo-router";
 import { IconButton, ListRow, Screen, Text, TextField } from "@/app/components/ui";
 import { deviceIdentity, renameDevice } from "@/app/services/device";
@@ -10,18 +10,21 @@ import { MediaManager } from "@/app/services/media-manager";
 import { usePrefetchSetting } from "@/app/services/prefetch/prefetchSetting";
 import { prefetcher } from "@/app/services/prefetch/Prefetcher";
 import { PREFETCH_CACHE_CAP_BYTES } from "@/app/tools/prefetchCache";
+import { isBatteryRestricted, openBatteryExemption } from "@/app/services/battery/batteryExemption";
 
 const CAP_MB = Math.round(PREFETCH_CACHE_CAP_BYTES / 1024 / 1024);
 
 // App settings: "Load upcoming songs ahead" (ShuffullApp#124), which fetches the next song or two while the current
 // one plays so a skip starts at once, this device's name (ShuffullApp#58), Change password (ShuffullApp#158), and the
-// list of songs hidden as duplicates (ShuffullApp#219). Development builds also get a Developer section that opens the
+// list of songs hidden as duplicates (ShuffullApp#219). On Android, "Background playback" shows whether battery use is
+// Unrestricted and opens the setting (ShuffullApp#242). Development builds also get a Developer section that opens the
 // December recap (ShuffullApp#116) at any time of year.
 export default function SettingsScreen() {
     const theme = useTheme();
     const enabled = usePrefetchSetting((state) => state.enabled);
     const loaded = usePrefetchSetting((state) => state.loaded);
     const deviceName = useDeviceNameField();
+    const batteryRestricted = useBatteryRestricted();
 
     return (
         <Screen>
@@ -58,6 +61,19 @@ export default function SettingsScreen() {
                         Loading upcoming songs ahead is not available on this platform yet.
                     </Text>
                 )}
+                {Platform.OS === "android" && batteryRestricted !== undefined ? (
+                    <>
+                        <ListRow
+                            title="Background playback"
+                            subtitle={batteryRestricted ? "Battery use: Optimised. Tap to set Unrestricted." : "Battery use: Unrestricted."}
+                            onPress={batteryRestricted ? () => void openBatteryExemption() : undefined}
+                        />
+                        <Text variant="caption" color="textFaint">
+                            With the screen off, an optimised app can be put to sleep between songs, and the music stops.
+                            On Samsung phones, also keep Shuffull off the Sleeping apps list.
+                        </Text>
+                    </>
+                ) : null}
 
                 <Text variant="label" color="textMuted" style={{ marginTop: theme.space.lg }}>This device</Text>
                 <TextField
@@ -151,4 +167,30 @@ function useDeviceNameField() {
     }, [draft, save]);
 
     return { value, setValue, save, loaded, defaultName };
+}
+
+/** Whether Android is optimising Shuffull's battery use; re-read when the user comes back from the system setting. */
+function useBatteryRestricted(): boolean | undefined {
+    const [restricted, setRestricted] = useState<boolean | undefined>(undefined);
+
+    useEffect(() => {
+        if (Platform.OS !== "android") {
+            return;
+        }
+        let live = true;
+        const read = () => void isBatteryRestricted().then(value => {
+            if (live) {
+                setRestricted(value);
+            }
+        });
+        read();
+        const subscription = AppState.addEventListener("change", state => {
+            if (state === "active") {
+                read();
+            }
+        });
+        return () => { live = false; subscription.remove(); };
+    }, []);
+
+    return restricted;
 }

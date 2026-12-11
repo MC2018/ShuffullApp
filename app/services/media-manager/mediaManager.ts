@@ -1,5 +1,13 @@
 import { GenericDb } from "../db/GenericDb";
-import TrackPlayer, { Capability, Event, PlaybackState, RemoteSeekEvent, State, usePlaybackState } from "react-native-track-player";
+import TrackPlayer, {
+    Capability,
+    Event,
+    PlaybackActiveTrackChangedEvent,
+    PlaybackState,
+    RemoteSeekEvent,
+    State,
+    usePlaybackState,
+} from "react-native-track-player";
 import { ListenContext, ListenEndReason, RecentlyPlayedSong, Song } from "../db/models";
 import DbQueries from "../db/queries";
 import { shouldSkipOnDislike } from "../../tools/promotion";
@@ -30,6 +38,7 @@ import { auditionScopePlaylistId } from "../../tools/audition";
 import { loadDeclinedArtistSkips } from "../audition/quickSkipStore";
 import { withPlayNextFirst } from "../../tools/playNext";
 import { playerSetupOptions } from "../../tools/playerSetup";
+import { isStagedAlready, planStage, shouldAdopt, StagedTrack } from "../../tools/stageNext";
 import { isBackground, waitForDuration, watchForeground } from "../../tools/foregroundWatch";
 import { SongDetails } from "../db/types";
 import { ListenRecorder } from "../listens/listenRecorder";
@@ -98,6 +107,13 @@ const lookahead = new Lookahead({
 const LIBRARY_PICK_ATTEMPTS = 3;
 let lookaheadRefreshRunning = false;
 let lookaheadRefreshAgain = false;
+// The song lined up in the native player behind the current one, so it starts with no JS in the gap
+// (ShuffullApp#242, tools/stageNext.ts). Undefined when nothing is staged. Cleared with the player's tracks
+// (clearSong); set and replaced only by stageNextLocked, and taken by adoptStagedLocked once it plays.
+let staged: StagedTrack | undefined;
+// A wake lock held while JS moves on after a song ends, in case the song after it wasn't staged. Released when the
+// next song has been asked to play, or after this long at most: the native lock has no timeout of its own.
+const ENDED_WAKE_LOCK_MAX_MS = 60_000;
 // One listen per play, synced to the server (ShuffullApp#57). The player only tells it when a song starts or ends
 // and when playback state changes; it never affects playback. Every track change ends the open listen before the
 // next song's track is loaded, with the reason it ended (startNewSong's `endReason`).
@@ -442,26 +458,64 @@ async function setupEventListeners() {
             return;
         }
 
-        if (auditionController) {
-            const songId = useActiveSong.getState().songId;
-            // Under the lock, and only if its listen is still the open one: a deck step that got in first has
-            // already closed it and opened the next song's, which this must not close.
-            await transportLock.run(async () => {
-                if (songId != undefined && listenRecorder.openSongId === songId) {
-                    await listenRecorder.end("finished");
-                }
-            });
-            await auditionController.onEnded(songId);
-            return;
-        }
+        // ExoPlayer let go of its own wake lock when the song ended. Until the next song is playing, nothing else
+        // keeps the phone awake for the JS below (ShuffullApp#242). A staged song never gets here: the player
+        // moves on to it by itself.
+        await whileAwake(async () => {
+            const controller = auditionController;
+            if (controller) {
+                const songId = useActiveSong.getState().songId;
+                // Under the lock, and only if its listen is still the open one: a deck step that got in first has
+                // already closed it and opened the next song's, which this must not close.
+                await transportLock.run(async () => {
+                    if (songId != undefined && listenRecorder.openSongId === songId) {
+                        await listenRecorder.end("finished");
+                    }
+                });
+                await controller.onEnded(songId);
+                return;
+            }
 
-        await skipFrom(useActiveSong.getState().songId, "finished");
+            await skipFrom(useActiveSong.getState().songId, "finished");
+        });
     });
+    // The player moving on to a staged song by itself (ShuffullApp#242). Every track JS loads fires this too, and
+    // adoptStagedLocked ignores those. Android only, like staging.
+    if (Platform.OS === "android") {
+        TrackPlayer.addEventListener(Event.PlaybackActiveTrackChanged, (event: PlaybackActiveTrackChangedEvent) =>
+            transportLock.run(() => adoptStagedLocked(event)).catch(e => log.warn("player", "could not adopt the staged song", e)));
+        // A staged song that was going to stream is swapped for its file once the prefetch has it.
+        prefetcher.onReady(songId => {
+            if (staged?.songId === songId && !staged.isLocal) {
+                scheduleLookaheadRefresh();
+            }
+        });
+    }
     // A track that FAILS to load lands in State.Error, not State.Ended, so the handler above never fires and
     // playback just stops dead with nothing logged -- which is how a song deleted server-side, a dropped
     // network and a corrupt file all presented.
     TrackPlayer.addEventListener(Event.PlaybackError, async (error) => await handlePlaybackFailure(error));
     subscribeToNetworkRecovery();
+}
+
+/**
+ * Runs `work` holding a partial wake lock on Android, so the CPU can't sleep before it is done. Best effort: if the
+ * lock can't be taken, the work still runs.
+ */
+async function whileAwake(work: () => Promise<void>): Promise<void> {
+    if (Platform.OS !== "android") {
+        await work();
+        return;
+    }
+
+    await TrackPlayer.acquireWakeLock().catch(e => log.warn("player", "could not take a wake lock", e));
+    const safety = setTimeout(() => void TrackPlayer.abandonWakeLock().catch(() => undefined), ENDED_WAKE_LOCK_MAX_MS);
+    try {
+        await work();
+    } finally {
+        clearTimeout(safety);
+        await TrackPlayer.abandonWakeLock().catch(e => log.warn("player", "could not release the wake lock", e));
+    }
 }
 
 /**
@@ -1003,6 +1057,8 @@ export async function clear() {
 }
 
 export async function clearSong() {
+    // Whatever was staged goes with the tracks below.
+    staged = undefined;
     // Running TrackPlayer.reset() causes a 300ms delay,
     // Removing the songs individually is more ideal
     const trackPlayerQueue = await TrackPlayer.getQueue();
@@ -1338,7 +1394,17 @@ export async function prefetchAudition(songIds: string[]): Promise<void> {
  * song (the only song in a jam, ShuffullApp#232) resumed it at its saved end: it ended at once, skipped to itself
  * again and looped about twice a second, logging a listen each time.
  */
-async function startNewSong(songId: string, recentlyPlayedSong?: RecentlyPlayedSong, endReason: ListenEndReason = "skipped") {
+/**
+ * Starts `songId` as the current song: its listen, history row, lastPlayed stamp and notification. `preloaded` is a
+ * staged song the player has already moved on to by itself (adoptStagedLocked): it is playing, so it is neither
+ * loaded nor started again, only recorded.
+ */
+async function startNewSong(
+    songId: string,
+    recentlyPlayedSong?: RecentlyPlayedSong,
+    endReason: ListenEndReason = "skipped",
+    preloaded?: StagedTrack,
+) {
     const localSessionData = await DbQueries.getActiveLocalSessionData(db);
     const songWithArtist = await DbQueries.fetchSongDetails(db, songId);
     const song = songWithArtist.song;
@@ -1349,9 +1415,10 @@ async function startNewSong(songId: string, recentlyPlayedSong?: RecentlyPlayedS
     }
 
     // Before the old track is unloaded, so its listen ends while the player still knows its duration. The new one
-    // opens not playing: its seconds start when the player reports this track playing.
+    // opens not playing: its seconds start when the player reports this track playing. A preloaded song is already
+    // playing, and no new report of that is coming, so its listen opens playing.
     await listenRecorder.end(endReason);
-    await beginListen(song, localSessionData.userId, false);
+    await beginListen(song, localSessionData.userId, preloaded != undefined && await isPlaying());
 
     await DbQueries.resetRecentlyPlayedSongTimestamps(db);
 
@@ -1361,8 +1428,12 @@ async function startNewSong(songId: string, recentlyPlayedSong?: RecentlyPlayedS
         }
     }
 
-    await loadTrack(songWithArtist);
-    await TrackPlayer.play();
+    if (preloaded != undefined) {
+        adoptLoadedTrack(preloaded);
+    } else {
+        await loadTrack(songWithArtist);
+        await TrackPlayer.play();
+    }
 
     const timeSongStarted = new Date(Date.now());
 
@@ -1408,24 +1479,30 @@ async function startNewSong(songId: string, recentlyPlayedSong?: RecentlyPlayedS
     scheduleLookaheadRefresh();
 }
 
-/**
- * Hands the song to the player, from downloads, the prefetch cache or a stream, without starting it. Writes nothing:
- * stamping it as played is the caller's business (startNewSong does at once; audition mode only once it is heard).
- */
-async function loadTrack(songWithArtist: SongDetails) {
-    const song = songWithArtist.song;
-    const songId = song.songId;
-    let songUri: string;
+interface ResolvedTrack {
+    track: {
+        id: string;
+        url: string;
+        title: string;
+        artist: string;
+        artwork: string;
+    };
+    /** Off the phone (Downloads or the prefetch cache) rather than a stream. */
+    isLocal: boolean;
+    /** The URL it streams from, when it isn't local. */
+    streamUrl: string | undefined;
+    from: "downloads" | "the prefetch cache" | "a stream";
+}
 
-    // Before the cache is asked for the file: from here on the prefetcher keeps it, and drops the song before it.
-    prefetcher.markPlaying(songId);
+/** Where the player gets the song from: downloads, else the prefetch cache, else a stream. Writes nothing. */
+async function resolveTrack(songWithArtist: SongDetails): Promise<ResolvedTrack> {
+    const song = songWithArtist.song;
+    let songUri: string;
 
     const localSongUri = Downloader.generateLocalSongUri(song);
     const downloaded = await Downloader.fileExists(localSongUri);
     const prefetched = downloaded ? undefined : await prefetcher.filesFor(song);
-    // Remembered, not just branched on: only a STREAMED track can fail for a network reason, so this is what
-    // stops a corrupt local file from being waited out as though the connection were at fault.
-    activeSourceIsLocal = downloaded || prefetched != undefined;
+    const isLocal = downloaded || prefetched != undefined;
 
     if (downloaded) {
         songUri = localSongUri;
@@ -1434,9 +1511,6 @@ async function loadTrack(songWithArtist: SongDetails) {
     } else {
         songUri = await generateUrl(song, false);
     }
-
-    activeStreamUrl = activeSourceIsLocal ? undefined : songUri;
-    log.info("player", `starting ${songId} from ${downloaded ? "downloads" : prefetched ? "the prefetch cache" : "a stream"}`);
 
     // Album art for the lock-screen / media-notification. Without an `artwork` on the track, Media3 has
     // nothing to render, which is why the notification showed no icon. Prefer the already-downloaded local
@@ -1451,18 +1525,145 @@ async function loadTrack(songWithArtist: SongDetails) {
         artworkUri = await Downloader.generateServerAlbumArtUrl(song);
     }
 
+    return {
+        track: {
+            id: song.songId,
+            url: songUri,
+            title: song.name,
+            artist: songWithArtist.artists.length > 0 ? songWithArtist.artists.map(x => x.name).join(", ") : "Unknown Artist",
+            artwork: artworkUri,
+        },
+        isLocal,
+        streamUrl: isLocal ? undefined : songUri,
+        from: downloaded ? "downloads" : prefetched ? "the prefetch cache" : "a stream",
+    };
+}
+
+/**
+ * Hands the song to the player, from downloads, the prefetch cache or a stream, without starting it. Writes nothing:
+ * stamping it as played is the caller's business (startNewSong does at once; audition mode only once it is heard).
+ */
+async function loadTrack(songWithArtist: SongDetails) {
+    const songId = songWithArtist.song.songId;
+
+    // Before the cache is asked for the file: from here on the prefetcher keeps it, and drops the song before it.
+    prefetcher.markPlaying(songId);
+
+    const resolved = await resolveTrack(songWithArtist);
+    // Remembered, not just branched on: only a STREAMED track can fail for a network reason, so this is what
+    // stops a corrupt local file from being waited out as though the connection were at fault.
+    activeSourceIsLocal = resolved.isLocal;
+    activeStreamUrl = resolved.streamUrl;
+    log.info("player", `starting ${songId} from ${resolved.from}`);
+
     // A different track supersedes any recovery in flight for the previous one - including a retry timer that
     // has not fired yet, which would otherwise restart the song the player has just moved off.
     clearStall();
 
     await clearSong();
-    await TrackPlayer.add([{
-        id: songId,
-        url: songUri,
-        title: song.name,
-        artist: songWithArtist.artists.length > 0 ? songWithArtist.artists.map(x => x.name).join(", ") : "Unknown Artist",
-        artwork: artworkUri,
-    }]);
+    await TrackPlayer.add([resolved.track]);
+}
+
+/** loadTrack's bookkeeping for a staged song the player is already playing (ShuffullApp#242). */
+function adoptLoadedTrack(preloaded: StagedTrack) {
+    prefetcher.markPlaying(preloaded.songId);
+    activeSourceIsLocal = preloaded.isLocal;
+    activeStreamUrl = preloaded.streamUrl;
+    log.info("player", `moved on to staged ${preloaded.songId} (${preloaded.isLocal ? "local" : "stream"}, ${preloaded.from})`);
+    clearStall();
+}
+
+/**
+ * Lines the song skip() would play next up in the native player, behind the current one (ShuffullApp#242), or takes
+ * down what is staged when nothing should be. Which song, if any, is tools/stageNext's planStage. Under the transport
+ * lock: it reads the queue, the picks and the loaded track, which every track change rewrites.
+ */
+async function stageNextLocked() {
+    if (Platform.OS !== "android" || db == undefined || !trackPlayerInitialized) {
+        return;
+    }
+
+    let loadedTrackId: string | undefined;
+    try {
+        loadedTrackId = (await TrackPlayer.getActiveTrack())?.id;
+    } catch {
+        return; // player not set up
+    }
+
+    const plan = planStage({
+        platform: Platform.OS,
+        lookaheadEnabled: isLookaheadEnabled(),
+        auditionOpen: auditionController != undefined,
+        auditionInProgress: (await getAuditionInProgress()) != undefined,
+        activeSongId: useActiveSong.getState().songId,
+        loadedTrackId,
+        queue,
+        hasForwardHistory: queue.length === 0 && (await DbQueries.checkForNextRecentlyPlayedSong(db)) != undefined,
+        reservedPicks: lookahead.reservedPicks,
+    });
+
+    // skip() checks a pick still may play (takePick); so does this, before the player commits to it.
+    if (plan == undefined || (plan.from === "pick" && !(await isShuffleEligible(plan.songId)))) {
+        if (staged != undefined) {
+            log.info("player", `unstaged ${staged.songId}`);
+            staged = undefined;
+            await TrackPlayer.removeUpcomingTracks();
+        }
+        return;
+    }
+
+    const resolved = await resolveTrack(await DbQueries.fetchSongDetails(db, plan.songId));
+    if (isStagedAlready(staged, plan, resolved.isLocal)) {
+        return;
+    }
+
+    await TrackPlayer.removeUpcomingTracks();
+    await TrackPlayer.add([resolved.track]);
+    staged = { ...plan, isLocal: resolved.isLocal, streamUrl: resolved.streamUrl };
+    log.info("player", `staged ${plan.songId} (${plan.from}) from ${resolved.from}`);
+}
+
+/**
+ * The player has moved on to the staged song by itself: record it as the new current song, as skip() would have
+ * (ShuffullApp#242). The finished song's listen ends as finished, the song is taken off the queue or the lookahead,
+ * and startNewSong does the rest without loading it again. Any other track change is ignored (shouldAdopt).
+ */
+async function adoptStagedLocked(event: PlaybackActiveTrackChangedEvent) {
+    const preloaded = staged;
+    const adopt = shouldAdopt(
+        { trackId: event.track?.id, lastTrackId: event.lastTrack?.id },
+        { activeSongId: useActiveSong.getState().songId, staged: preloaded, auditionOpen: auditionController != undefined },
+    );
+    if (!adopt || preloaded == undefined) {
+        return;
+    }
+
+    // Events can arrive late (JS was asleep): only what is current now counts.
+    if ((await TrackPlayer.getActiveTrack())?.id !== preloaded.songId) {
+        return;
+    }
+
+    staged = undefined;
+
+    if (preloaded.from === "queue" && queue.includes(preloaded.songId)) {
+        // As skip() does when it takes from the queue: the queued song cuts off any forward history.
+        queue = queue.filter(id => id !== preloaded.songId);
+        const finishedSong = await DbQueries.getCurrentlyPlayingSong(db);
+        if (finishedSong != undefined) {
+            await DbQueries.removeRecentlyPlayedSongsAfter(db, finishedSong.lastPlayed);
+        }
+    } else {
+        lookahead.forget(preloaded.songId);
+    }
+
+    await startNewSong(preloaded.songId, undefined, "finished", preloaded);
+
+    // The finished song is still in the player's queue, ahead of this one. Take it out, so the player again holds
+    // only the current song and what is staged behind it.
+    const activeIndex = await TrackPlayer.getActiveTrackIndex();
+    if (activeIndex != undefined && activeIndex > 0) {
+        await TrackPlayer.remove(generateRange(activeIndex));
+    }
 }
 
 /**
@@ -1608,6 +1809,8 @@ async function refreshLookaheadOnce() {
     if (!isLookaheadEnabled() || db == undefined) {
         lookahead.reset();
         prefetcher.want([]);
+        // Takes down anything staged: without the lookahead, skip() picks at the moment.
+        await transportLock.run(stageNextLocked);
         return;
     }
 
@@ -1632,6 +1835,9 @@ async function refreshLookaheadOnce() {
     }
 
     log.info("lookahead", `next: ${upcoming.length ? upcoming.join(", ") : "nothing"}`);
+    // Staged before the prefetcher hears the new list, which drops the files of songs no longer on it: a staged
+    // song that just fell off the list is replaced first.
+    await transportLock.run(stageNextLocked);
     prefetcher.want(songs);
 }
 

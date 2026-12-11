@@ -35,7 +35,7 @@ const config: ExpoConfig = {
             backgroundColor: isDev ? "#E8590C" : "#ffffff",
         },
         package: appId,
-        permissions: ["android.permission.POST_NOTIFICATIONS"],
+        permissions: ["android.permission.POST_NOTIFICATIONS", "android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS"],
     },
     web: {
         bundler: "metro",

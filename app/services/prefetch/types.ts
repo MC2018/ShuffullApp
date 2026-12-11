@@ -20,4 +20,9 @@ export interface Prefetcher {
     markPlaying(songId: string | undefined): void;
     /** The cached files for this exact song (same file hash), if they are fully on disk. */
     filesFor(song: Song): Promise<PrefetchedFiles | undefined>;
+    /**
+     * Calls `listener` with a song's id each time its files land in the cache, so a track already handed to the
+     * player as a stream can be swapped for them (ShuffullApp#242). Returns the unsubscribe.
+     */
+    onReady(listener: (songId: string) => void): () => void;
 }

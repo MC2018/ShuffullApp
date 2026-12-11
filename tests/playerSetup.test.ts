@@ -18,6 +18,11 @@ describe("player setup (ShuffullApp#23)", () => {
         expect(playerSetupOptions("ios").autoHandleInterruptions).toBe(false);
     });
 
+    it("keeps the CPU and Wi-Fi awake while playing on Android (ShuffullApp#242)", () => {
+        expect(playerSetupOptions("android").androidWakeMode).toBe(2);
+        expect(playerSetupOptions("ios")).not.toHaveProperty("androidWakeMode");
+    });
+
     it("is what the media manager sets the player up with", () => {
         expect(mediaManagerSource).toContain("TrackPlayer.setupPlayer(playerSetupOptions(Platform.OS))");
         expect(mediaManagerSource).not.toMatch(/TrackPlayer\.setupPlayer\(\s*\)/);
