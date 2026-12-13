@@ -2,8 +2,9 @@ import { describe, it, expect, beforeEach } from "vitest";
 import Database from "better-sqlite3";
 import { drizzle } from "drizzle-orm/better-sqlite3";
 import { eq } from "drizzle-orm";
+import type { SQLiteColumn, SQLiteTable } from "drizzle-orm/sqlite-core";
 import type { GenericDb } from "@/app/services/db/GenericDb";
-import { deletePlaylistAndPurge } from "@/app/services/db/queries/playlist";
+import { deletePlaylistAndPurge, getAddablePlaylists } from "@/app/services/db/queries/playlist";
 import { updateSongs } from "@/app/services/db/queries/song";
 import {
     playlistTable,
@@ -60,9 +61,9 @@ function song(id: string, exploratory: boolean): Song {
     };
 }
 
-async function addPlaylist(db: GenericDb, playlistId: string, isExploratory: boolean) {
+async function addPlaylist(db: GenericDb, playlistId: string, isExploratory: boolean, userId = "u1") {
     await db.insert(playlistTable).values([{
-        playlistId, userId: "u1", name: playlistId, percentUntilReplayable: 0.9, version: new Date(), isExploratory,
+        playlistId, userId, name: playlistId, percentUntilReplayable: 0.9, version: new Date(), isExploratory,
     }]);
 }
 
@@ -79,7 +80,7 @@ async function addChildren(db: GenericDb, songId: string) {
     await db.insert(recentlyPlayedSongTable).values([{ recentlyPlayedSongId: `r-${songId}`, songId, timestampSeconds: 0, lastPlayed: new Date() }]);
 }
 
-const exists = async (db: GenericDb, table: any, col: any, value: string) =>
+const exists = async (db: GenericDb, table: SQLiteTable, col: SQLiteColumn, value: string) =>
     (await db.select().from(table).where(eq(col, value))).length > 0;
 
 describe("deletePlaylistAndPurge", () => {
@@ -137,5 +138,18 @@ describe("deletePlaylistAndPurge", () => {
     it("is a no-op for a missing playlist", async () => {
         const purged = await deletePlaylistAndPurge(db, "nope");
         expect(purged).toHaveLength(0);
+    });
+});
+
+describe("getAddablePlaylists", () => {
+    it("leaves out audition mixes and other users' playlists", async () => {
+        const db = makeDb();
+        await addPlaylist(db, "mine", false);
+        await addPlaylist(db, "audition", true);
+        await addPlaylist(db, "theirs", false, "u2");
+
+        const addable = await getAddablePlaylists(db, "u1");
+
+        expect(addable.map((p) => p.playlistId)).toEqual(["mine"]);
     });
 });

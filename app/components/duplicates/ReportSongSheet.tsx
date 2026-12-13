@@ -9,6 +9,7 @@ import { useActiveSong, useSongStateRevision } from "@/app/services/media-manage
 import { Button, ListRow, SectionHeader, Text, TextField } from "@/app/components/ui";
 import { useTheme } from "@/app/theme";
 import { showAlert } from "@/app/tools/dialog";
+import { log } from "@/app/tools/log";
 import {
     DuplicateCandidate,
     DuplicateSuggestion,
@@ -84,7 +85,7 @@ export default function ReportSongSheet({ song, visible, onClose, poorQualityFla
             if (!cancelled) {
                 setCandidates(rows);
             }
-        });
+        }).catch((e) => log.warn("duplicates", "Loading the duplicate candidates failed.", e));
         return () => {
             cancelled = true;
         };

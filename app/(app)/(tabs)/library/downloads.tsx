@@ -15,6 +15,7 @@ import { useDownloadStatus } from "@/app/services/downloader/downloadStatus";
 import { IconButton, ListRow, Screen, SectionHeader, Text, TextField } from "@/app/components/ui";
 import { useTheme } from "@/app/theme";
 import { showAlert } from "@/app/tools/dialog";
+import { log } from "@/app/tools/log";
 
 // The queue can be an entire playlist; show its head and a "+N more" line rather than a second full list.
 const QUEUE_PREVIEW_LIMIT = 8;
@@ -39,20 +40,23 @@ export default function LocalDownloadsScreen() {
         setQueued(await DbQueries.getDownloadQueueDetails(db, QUEUE_PREVIEW_LIMIT));
     }, [db]);
 
-    // Both lists on focus (a download may have landed while we were elsewhere)...
+    // Both lists on focus (a download may have landed while we were elsewhere). The saved list shows at once, then
+    // again once its rows have been matched to the files actually on disk (ShuffullApp#56)...
     useFocusEffect(
         useCallback(() => {
-            loadDownloaded();
-            loadQueue();
-        }, [loadDownloaded, loadQueue]),
+            loadDownloaded().catch((e) => log.warn("downloader", "Loading downloaded songs failed.", e));
+            loadQueue().catch((e) => log.warn("downloader", "Loading the download queue failed.", e));
+            downloader?.reconcileWithDisk().then(loadDownloaded).catch((e) => log.warn("downloader", "Matching downloads to the files on disk, or reloading the list after, failed.", e));
+        }, [downloader, loadDownloaded, loadQueue]),
     );
-    // ...the saved list again whenever a song finishes, and the queue whenever its size or head changes.
+    // ...the saved list again whenever a song finishes, and the queue whenever its size or the songs in flight change.
+    const inFlightKey = status.inFlightSongIds?.join(",");
     useEffect(() => {
-        loadDownloaded();
+        loadDownloaded().catch((e) => log.warn("downloader", "Loading downloaded songs failed.", e));
     }, [status.completedCount, loadDownloaded]);
     useEffect(() => {
-        loadQueue();
-    }, [status.queuedCount, status.current?.songId, loadQueue]);
+        loadQueue().catch((e) => log.warn("downloader", "Loading the download queue failed.", e));
+    }, [status.queuedCount, inFlightKey, loadQueue]);
 
     const filteredSongs = useMemo(() => {
         if (search === "") {
@@ -80,7 +84,7 @@ export default function LocalDownloadsScreen() {
     };
 
     const hiddenQueued = Math.max(0, status.queuedCount - queued.length);
-    const inFlightId = status.phase === "downloading" ? status.current?.songId : undefined;
+    const inFlightIds = new Set(status.phase === "downloading" ? status.inFlightSongIds : undefined);
 
     const header = (
         <View>
@@ -93,7 +97,7 @@ export default function LocalDownloadsScreen() {
                 <>
                     <SectionHeader title={`Queued · ${status.queuedCount}`} actionLabel="Clear" onAction={confirmClearQueue} />
                     {queued.map((item) => {
-                        const inFlight = item.song.songId === inFlightId;
+                        const inFlight = inFlightIds.has(item.song.songId);
                         return (
                             <ListRow
                                 key={item.song.songId}

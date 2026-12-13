@@ -40,6 +40,8 @@ contextBridge.exposeInMainWorld("shuffull", {
         /** Fetches `<host>/<kind>/<fileName>` into the store. Resolves `{ ok }` or `{ ok: false, error }`. */
         download: (host, kind, fileName) => ipcRenderer.invoke("shuffull:media:download", { host, kind, fileName }),
         exists: (kind, fileName) => ipcRenderer.invoke("shuffull:media:exists", { kind, fileName }),
+        /** The file names stored under `kind`, so the Downloads list can be matched to the store in one call. */
+        list: (kind) => ipcRenderer.invoke("shuffull:media:list", { kind }),
         remove: (kind, fileName) => ipcRenderer.invoke("shuffull:media:delete", { kind, fileName }),
         /** Bytes free on the store's disk, or undefined when unreadable. For the auto-download floor. */
         freeBytes: () => ipcRenderer.invoke("shuffull:media:free-bytes"),

@@ -7,6 +7,7 @@ import { generateId } from "@/app/tools/utils";
 import IconButton from "@/app/components/ui/IconButton";
 import { useTheme } from "@/app/theme";
 import { showAlert } from "@/app/tools/dialog";
+import { log } from "@/app/tools/log";
 import ReportSongSheet, { ReportedSong } from "@/app/components/duplicates/ReportSongSheet";
 
 // The song screen's report button (a flag icon). It opens a sheet with three reports (ShuffullApp#219):
@@ -41,7 +42,7 @@ export default function ReportSongControl({
             if (!cancelled && pending) {
                 setFlagged(true);
             }
-        })();
+        })().catch((e) => log.warn("replacement", "Loading replacement requests failed.", e));
         return () => {
             cancelled = true;
         };

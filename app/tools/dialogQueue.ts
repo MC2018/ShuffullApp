@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import type { AlertButton } from "react-native";
+import { log } from "./log";
 
 /**
  * The web/desktop dialogs, as state. `dialog.web.ts` queues them and `DialogHost` draws the first one in the app.
@@ -51,7 +52,7 @@ export function pressDialogButton(id: number, index: number): void {
     const result = dialog.buttons[index]?.onPress?.() as unknown;
     if (result instanceof Promise) {
         // A rejected async handler would otherwise surface as an unhandled rejection with no context.
-        result.catch((e) => console.warn(`[dialog] "${dialog.title}" button failed:`, e));
+        result.catch((e) => log.warn("dialog", `"${dialog.title}" button failed:`, e));
     }
 }
 

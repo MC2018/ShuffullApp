@@ -120,6 +120,22 @@ describe("StorePrefetcher", () => {
         expect(await prefetcher.filesFor(song("a"))).toEqual({ audioUri: "prefetch://hash-a.mp3", artUri: "prefetch://hash-a.jpg" });
     });
 
+    it("tells listeners each song that lands, and not one that failed (ShuffullApp#242)", async () => {
+        store.failing.add("b");
+        const prefetcher = new StorePrefetcher(store);
+        const ready: string[] = [];
+        const unsubscribe = prefetcher.onReady(id => ready.push(id));
+        prefetcher.want([song("a"), song("b")]);
+        await settle(prefetcher);
+
+        expect(ready).toEqual(["a"]);
+
+        unsubscribe();
+        prefetcher.want([song("c")]);
+        await settle(prefetcher);
+        expect(ready).toEqual(["a"]);
+    });
+
     it("skips the playing song and anything already downloaded", async () => {
         store.downloaded.add("b");
         const prefetcher = new StorePrefetcher(store);

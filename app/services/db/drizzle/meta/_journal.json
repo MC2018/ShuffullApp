@@ -264,8 +264,22 @@
     {
       "idx": 37,
       "version": "6",
-      "when": 1795421276157,
-      "tag": "0037_auto_downloads",
+      "when": 1796027251476,
+      "tag": "0037_add_play_next_intents",
+      "breakpoints": true
+    },
+    {
+      "idx": 38,
+      "version": "6",
+      "when": 1796027253445,
+      "tag": "0038_add_listen_device_id",
+      "breakpoints": true
+    },
+    {
+      "idx": 39,
+      "version": "6",
+      "when": 1797145939357,
+      "tag": "0039_auto_downloads",
       "breakpoints": true
     }
   ]

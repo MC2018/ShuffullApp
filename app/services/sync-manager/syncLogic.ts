@@ -2,6 +2,7 @@ import { getProcessingMethod, ProcessingMethod, RequestType } from "@/app/enums"
 import type { FeedCursor, FeedKey } from "@/app/services/api/models";
 import type { DeletePlaylistPayload, SaveGenreJamPayload, StoredDuplicateReportStatus } from "@/app/services/db/schema";
 import type { WhitelistSetting } from "@/app/services/db/types";
+import { log } from "@/app/tools/log";
 
 // Pure, dependency-free pieces lifted out of SyncManager.overallSync so they can be unit-tested without
 // the surrounding native deps (expo-sqlite, async-storage, the API client). Behaviour is preserved
@@ -125,7 +126,7 @@ export async function pageFeed<T>(
             // newer anyway. Here either the tie ended exactly at the page boundary, or the server predates
             // Shuffull#64: it ignored `afterId`, read the request as `Version > afterDate`, and skipped the rest of the
             // tie. Can't tell which.
-            console.warn(`[sync] A feed page after ${cursor.afterDate}/${cursor.afterId} held no more rows at that Version. `
+            log.warn("sync", `A feed page after ${cursor.afterDate}/${cursor.afterId} held no more rows at that Version. `
                 + "If the API predates keyset paging (Shuffull#64), the rest of that tie was skipped.");
         }
         items.push(...page.items);
@@ -284,7 +285,8 @@ export function toRetagItems(requests: QueuedRetag[]): { songId: string; model: 
 /** One per-song outcome from POST /songs/retag, as the reporting rule needs it. */
 export interface RetagOutcomeRow {
     songId: string;
-    outcome: "enriched" | "skipped" | "failed";
+    // "enriched" | "skipped" | "failed" today; a string, so an outcome added server-side can't fail the parse.
+    outcome: string;
     error?: string | null;
 }
 

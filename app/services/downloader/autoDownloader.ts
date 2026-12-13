@@ -3,6 +3,7 @@ import { GenericDb } from "../db/GenericDb";
 import { desktopShell } from "../desktopShell";
 import { MediaManager } from "../media-manager";
 import { createSerialLock } from "../../tools/serialLock";
+import { log } from "../../tools/log";
 import { AUTO_DOWNLOAD_INTERVAL_MS } from "../../tools/autoDownloads";
 import { Downloader } from "./Downloader";
 import { reconcileAutoDownloads, ReconcileResult } from "./reconcileAutoDownloads";
@@ -91,14 +92,12 @@ export class AutoDownloader {
             });
             this.lastResult = { ...result, atMs: Date.now() };
             if (result.enqueued > 0 || result.removed > 0) {
-                if (__DEV__) {
-                    console.log(`[auto-downloads] queued ${result.enqueued}, removed ${result.removed}, ${result.waiting} waiting out the delay`);
-                }
+                log.info("auto-downloads", `queued ${result.enqueued}, removed ${result.removed}, ${result.waiting} waiting out the delay`);
                 await Downloader.shared(this.db).notifyQueueChanged();
             }
             return result;
         } catch (e) {
-            console.warn("[auto-downloads] run failed; the next one retries", e);
+            log.warn("auto-downloads", "run failed; the next one retries", e);
             return undefined;
         }
     }

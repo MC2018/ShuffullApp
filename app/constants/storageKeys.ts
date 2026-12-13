@@ -23,8 +23,15 @@ export const STORAGE_KEYS = {
     SONG_RECONCILE_AT: "SONG_RECONCILE_AT",
     // JSON SongReconcileState: the song ids that check missed, purged only if the next check misses them too.
     SONG_RECONCILE_STATE: "SONG_RECONCILE_STATE",
+    // The account the shared song cache (songs, artists, tags, downloads) was last synced for, and its host (for the log
+    // only). A different account logging in clears the cache first (services/auth/accountSwitch, ShuffullApp#193).
+    SONG_CACHE_USER_ID: "SONG_CACHE_USER_ID",
+    SONG_CACHE_HOST: "SONG_CACHE_HOST",
     // "0" once the user has turned off "Load upcoming songs ahead". Anything else, unset included, means on.
     PREFETCH_UPCOMING: "PREFETCH_UPCOMING",
+    // "1" once this install has asked to set battery use to Unrestricted (services/battery/batteryExemption,
+    // ShuffullApp#242). Never removed: the question is asked once per install.
+    BATTERY_EXEMPTION_OFFERED: "BATTERY_EXEMPTION_OFFERED",
     // JSON SavedRecap { recap, fetchedAt }: the last fetched December recap, keyed by `${RECAP_PREFIX}${userId}:${year}`
     // (recapCacheKey), so the recap screen can still show it offline.
     RECAP_PREFIX: "RECAP:",
@@ -32,6 +39,17 @@ export const STORAGE_KEYS = {
     // `${AUDITION_QUICK_SKIPS_PREFIX}${userId}:${playlistId}` (services/audition/quickSkipStore). Removed once the
     // list is empty or the mix is deleted on this device. Never synced: a quick skip must not look like a listen.
     AUDITION_QUICK_SKIPS_PREFIX: "AUDITION_QUICK_SKIPS:",
+    // JSON string[]: the artists whose skip the user took back (Undo) in an audition mix, so the deck doesn't offer it
+    // again there (ShuffullApp#238). Keyed by `${AUDITION_DECLINED_ARTIST_SKIPS_PREFIX}${userId}:${playlistId}`
+    // (services/audition/quickSkipStore). Removed with the mix on this device. Never synced.
+    AUDITION_DECLINED_ARTIST_SKIPS_PREFIX: "AUDITION_DECLINED_ARTIST_SKIPS:",
+    // This install's id, a UUID made on first launch (services/device, ShuffullApp#58). Never removed: logging out
+    // keeps it, so the same install stays the same device across accounts and sessions.
+    DEVICE_ID: "DEVICE_ID",
+    // The name the user gave this device in Settings. Unset means the default (tools/device defaultDeviceName). Logging
+    // out or switching accounts keeps it, on purpose: it names the device, not the account. Only clearing it in
+    // Settings removes it.
+    DEVICE_NAME: "DEVICE_NAME",
     // JSON DuplicateReportSyncKey { userId, version, reportId }: the last report the duplicate-reports feed sent, which
     // the next sync pages on from (duplicateReportFeedStart). Its userId keeps one account's key from skipping another's.
     DUPLICATE_REPORT_SYNC_KEY: "DUPLICATE_REPORT_SYNC_KEY",

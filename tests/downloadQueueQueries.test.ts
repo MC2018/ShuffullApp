@@ -110,11 +110,11 @@ describe("download queue queries", () => {
         await addToDownloadQueue(db, ["a"], DownloadPriority.Low, "auto");
         await addToDownloadQueue(db, ["b"], DownloadPriority.Medium);
         await addToDownloadQueue(db, ["b"], DownloadPriority.Low, "auto");
-        expect(await getFromDownloadQueue(db, "auto")).toMatchObject({ songId: "a", source: "auto", priority: DownloadPriority.Low });
-        expect(await getFromDownloadQueue(db, "manual")).toMatchObject({ songId: "b", source: "manual", priority: DownloadPriority.Medium });
+        expect(await getFromDownloadQueue(db, [], "auto")).toMatchObject({ songId: "a", source: "auto", priority: DownloadPriority.Low });
+        expect(await getFromDownloadQueue(db, [], "manual")).toMatchObject({ songId: "b", source: "manual", priority: DownloadPriority.Medium });
 
         await addToDownloadQueue(db, ["a"], DownloadPriority.Medium);
-        expect(await getFromDownloadQueue(db, "auto")).toBeUndefined();
+        expect(await getFromDownloadQueue(db, [], "auto")).toBeUndefined();
         expect(await countDownloadQueue(db)).toBe(2);
     });
 

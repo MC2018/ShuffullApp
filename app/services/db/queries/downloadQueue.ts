@@ -1,7 +1,7 @@
 import { generateId } from "@/app/tools/pure";
 import { GenericDb } from "../GenericDb";
 import { artistTable, downloadedSongTable, downloadQueueTable, songArtistTable, songTable } from "../schema";
-import { eq, desc, asc, count, sql } from "drizzle-orm";
+import { and, eq, desc, asc, count, notInArray, sql } from "drizzle-orm";
 import { DownloadQueue } from "../models";
 import { DownloadPriority, SongDetails } from "../types";
 import { DownloadSource } from "@/app/tools/autoDownloads";
@@ -38,10 +38,17 @@ export async function addToDownloadQueue(db: GenericDb, songIds: string[], prior
     }
 }
 
-/** The row the Downloader takes next: highest priority first, then oldest. `source` narrows it to one kind of row. */
-export async function getFromDownloadQueue(db: GenericDb, source?: DownloadSource): Promise<DownloadQueue | undefined> {
+/**
+ * The head of the queue, skipping `exclude`: the songs other download workers already hold (ShuffullApp#181). That
+ * list is at most the worker count, so it stays far below SQLite's bound-parameter limit. `source` narrows it to one
+ * kind of row (ShuffullApp#225).
+ */
+export async function getFromDownloadQueue(db: GenericDb, exclude: readonly string[] = [], source?: DownloadSource): Promise<DownloadQueue | undefined> {
     const result = await db.select().from(downloadQueueTable)
-        .where(source == undefined ? undefined : eq(downloadQueueTable.source, source))
+        .where(and(
+            exclude.length > 0 ? notInArray(downloadQueueTable.songId, [...exclude]) : undefined,
+            source == undefined ? undefined : eq(downloadQueueTable.source, source),
+        ))
         .orderBy(desc(downloadQueueTable.priority), asc(downloadQueueTable.downloadQueueId))
         .limit(1);
 

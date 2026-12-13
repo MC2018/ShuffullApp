@@ -15,8 +15,11 @@ import { jamSummary, launchJam } from "@/app/services/genre-jam";
 import PlayerBar, { totalPlayerBarHeight } from "@/app/components/music-control/organisms/PlayerBar";
 import { AlbumArt, Card, IconButton, Screen, SectionHeader, Text } from "@/app/components/ui";
 import AppVersion from "@/app/components/common/AppVersion";
+import OfflineBanner from "@/app/components/connectivity/molecules/OfflineBanner";
 import { useTheme } from "@/app/theme";
 import { useRecapButton } from "@/app/services/recap/useRecapButton";
+import { useSongRequestsEnabled } from "@/app/services/song-requests/capability";
+import { log } from "@/app/tools/log";
 
 const defaultArt: ImageURISource = require("@/assets/images/default-album-art.jpg");
 type ArtSource = ImageURISource | { uri: string };
@@ -31,10 +34,12 @@ export default function HomeScreen() {
     const [art, setArt] = useState<ArtSource>(defaultArt);
     const [jams, setJams] = useState<GenreJam[]>([]);
     const recapButton = useRecapButton();
+    const songRequests = useSongRequestsEnabled();
 
     useEffect(() => {
         let cancelled = false;
-        (async () => {
+        // Never rejects: everything in it that can fail is caught inside.
+        void (async () => {
             if (!songId) {
                 setDetails(null);
                 return;
@@ -53,7 +58,7 @@ export default function HomeScreen() {
         return () => {
             cancelled = true;
         };
-    }, [songId]);
+    }, [db, songId]);
 
     // Reload saved jams whenever Home regains focus (e.g. after saving one in the builder).
     useFocusEffect(
@@ -64,7 +69,7 @@ export default function HomeScreen() {
                 if (!cancelled) {
                     setJams(all);
                 }
-            })();
+            })().catch((e) => log.warn("home", "Loading genre jams failed.", e));
             return () => {
                 cancelled = true;
             };
@@ -87,6 +92,8 @@ export default function HomeScreen() {
                         <IconButton name="log-out-outline" size={22} color={theme.color.textMuted} onPress={logout} accessibilityLabel="Log out" />
                     </View>
                 </View>
+
+                <OfflineBanner />
 
                 {details ? (
                     <Card style={{ flexDirection: "row", alignItems: "center", gap: theme.space.md }}>
@@ -149,6 +156,21 @@ export default function HomeScreen() {
                         </View>
                     </Card>
                 </Pressable>
+
+                {songRequests ? (
+                    <Pressable onPress={() => router.push("/song-requests")} style={{ marginTop: theme.space.md }} accessibilityRole="button">
+                        <Card style={{ flexDirection: "row", alignItems: "center", gap: theme.space.md }}>
+                            <Ionicons name="search" size={20} color={theme.color.accent} />
+                            <View style={{ flex: 1, minWidth: 0 }}>
+                                <Text variant="bodyStrong">Request a song</Text>
+                                <Text variant="caption" color="textMuted">
+                                    {"Find one the library doesn't have yet."}
+                                </Text>
+                            </View>
+                            <Ionicons name="chevron-forward" size={18} color={theme.color.textMuted} />
+                        </Card>
+                    </Pressable>
+                ) : null}
 
                 {jams.length > 0 ? (
                     <>

@@ -10,6 +10,7 @@ import { SongDetails } from "@/app/services/db/types";
 import { MediaManager } from "@/app/services/media-manager";
 import { Screen, Text, TextField } from "@/app/components/ui";
 import { useTheme } from "@/app/theme";
+import { log } from "@/app/tools/log";
 
 export default function SongsScreen() {
     const theme = useTheme();
@@ -23,8 +24,8 @@ export default function SongsScreen() {
             const all = await DbQueries.getAllSongDetails(db, userId);
             setSongs(all);
             setFilteredSongs(all);
-        })();
-    }, []);
+        })().catch((e) => log.warn("songs", "Loading songs failed.", e));
+    }, [db, userId]);
 
     const handleSelectSong = async (songInfo: SongDetails) => {
         await MediaManager.playSpecificSong(songInfo.song.songId);

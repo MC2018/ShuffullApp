@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, vi } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import Database from "better-sqlite3";
 import { drizzle } from "drizzle-orm/better-sqlite3";
 import { migrate } from "drizzle-orm/better-sqlite3/migrator";
@@ -13,6 +13,7 @@ import type { RecordListenPayload, ReportDuplicatePayload } from "@/app/services
 import { isSongHiddenAsDuplicate, reportDuplicate, withdrawDuplicateReports } from "@/app/services/db/queries/duplicateReport";
 import { closeListen } from "@/app/services/db/queries/listen";
 import { finishedListen } from "@/app/tools/listens";
+import { useServerReachability } from "@/app/services/connectivity/serverReachability";
 
 // SyncManager's own imports reach native modules (the downloader, async-storage, argon2 via the tools barrel).
 // None of them run during the push phase tested here, so they are stubbed and the real SyncManager is exercised.
@@ -474,6 +475,74 @@ describe("SyncManager: outbox hardening (ShuffullApp#93)", () => {
     });
 });
 
+describe("SyncManager: tells an unreachable server from a logged-out user (ShuffullApp#24)", () => {
+    let db: GenericDb;
+    let api: ReturnType<typeof makeApi>;
+    beforeEach(() => {
+        db = makeDb();
+        api = makeApi();
+        useServerReachability.getState().setReachability("unknown");
+    });
+
+    const reachability = () => useServerReachability.getState().reachability;
+
+    it("a sync that gets no answer marks the server unreachable, and the next good one marks it reachable", async () => {
+        const manager = makeManager(db, api);
+        manager.overallSync = vi.fn(async () => 503);
+
+        await manager.sync();
+        expect(reachability()).toBe("unreachable");
+
+        manager.overallSync = vi.fn(async () => 200);
+        manager.syncNow();
+        await vi.waitFor(() => expect(reachability()).toBe("reachable"));
+    });
+
+    it("a Cloudflare tunnel error in the outbox is unreachable too", async () => {
+        await enqueueSongRetag(db, USER, "s1", "weak");
+        api.songKeep.mockRejectedValueOnce(rejected("/api/v1/songs/keep", 530, "tunnel down"));
+
+        await makeManager(db, api).sync();
+
+        expect(reachability()).toBe("unreachable");
+    });
+
+    it("an API that answers with an error is still reachable", async () => {
+        const manager = makeManager(db, api);
+        manager.overallSync = vi.fn(async () => 500);
+
+        await manager.sync();
+
+        expect(reachability()).toBe("reachable");
+        expect(manager.failedSyncs).toBe(1);
+    });
+
+    it("a 401 on the pull logs out without backing off (Shuffull#108)", async () => {
+        // The API answers 401 only when the session itself is gone; a database outage is a 503 now.
+        const logout = vi.fn(async () => {});
+        const manager = makeManager(db, api, logout);
+        manager.overallSync = vi.fn(async () => 401);
+
+        await manager.sync();
+
+        expect(logout).toHaveBeenCalledTimes(1);
+        expect(manager.failedSyncs).toBe(0);
+        expect(reachability()).toBe("reachable");
+    });
+
+    it("a 503 on the pull backs off without logging out, which is what the API answers while its database is down", async () => {
+        const logout = vi.fn(async () => {});
+        const manager = makeManager(db, api, logout);
+        manager.overallSync = vi.fn(async () => 503);
+
+        await manager.sync();
+
+        expect(logout).not.toHaveBeenCalled();
+        expect(manager.failedSyncs).toBe(1);
+        expect(reachability()).toBe("unreachable");
+    });
+});
+
 describe("SyncManager: listens go through the outbox and are read, never dropped unread (ShuffullApp#57)", () => {
     let db: GenericDb;
     let api: ReturnType<typeof makeApi>;
@@ -489,6 +558,7 @@ describe("SyncManager: listens go through the outbox and are read, never dropped
             context: "other",
             playlistId: null,
             platform: "android",
+            deviceId: "device-1",
         }, Date.parse("2026-10-31T01:01:00Z"), 60, "skipped"), closedAt);
     }
 
@@ -554,6 +624,76 @@ describe("SyncManager: listens go through the outbox and are read, never dropped
         await makeManager(db, api).sync();
 
         expect(await getRequests(db, USER)).toHaveLength(1);
+    });
+});
+
+describe("SyncManager.stopAll between two outbox batches (ShuffullApp#193, ShuffullApp#200)", () => {
+    let db: GenericDb;
+    let api: ReturnType<typeof makeApi>;
+    let syncError: ReturnType<typeof vi.fn<(...args: unknown[]) => void>>;
+
+    beforeEach(async () => {
+        db = makeDb();
+        api = makeApi();
+        syncError = vi.fn<(...args: unknown[]) => void>();
+        vi.spyOn(console, "error").mockImplementation(syncError);
+        vi.spyOn(console, "info").mockImplementation(() => {});
+        // Two ratings: SetSongLikeStatus goes one row per batch, so these are two outbox batches.
+        const at = (ms: number) => new Date(Date.now() - 60_000 + ms);
+        await addRequests(db, [
+            { requestId: "first", timeRequested: at(0), requestType: RequestType.SetSongLikeStatus, userId: USER, songId: "s1", likeStatus: LikeStatus.Like },
+            { requestId: "second", timeRequested: at(1), requestType: RequestType.SetSongLikeStatus, userId: USER, songId: "s2", likeStatus: LikeStatus.Like },
+        ]);
+    });
+
+    afterEach(() => vi.restoreAllMocks());
+
+    // A sync for the old account held inside its first batch's send, as a slow network would hold it while the user
+    // logs in as someone else.
+    async function startSyncHeldInFirstBatch() {
+        let release!: () => void;
+        const gate = new Promise<void>(resolve => { release = resolve; });
+        let reached!: () => void;
+        const held = new Promise<void>(resolve => { reached = resolve; });
+        api.userSongSetLikeStatus.mockImplementationOnce(async () => {
+            reached();
+            await gate;
+        });
+        const manager = makeManager(db, api);
+        const running = manager.sync();
+        await held;
+        return { manager, running, release };
+    }
+
+    it("without a stop, the held sync sends both batches and pulls", async () => {
+        // The control: shows the second batch really would go, so the test below proves the stop held it back.
+        const { manager, running, release } = await startSyncHeldInFirstBatch();
+        release();
+        await running;
+
+        expect(api.userSongSetLikeStatus.mock.calls).toEqual([["s1", LikeStatus.Like], ["s2", LikeStatus.Like]]);
+        expect(await getRequests(db, USER)).toHaveLength(0);
+        expect(manager.overallSync).toHaveBeenCalledOnce();
+    });
+
+    it("finishes the batch in flight, deletes it, and stops before sending the next one or pulling", async () => {
+        const { manager, running, release } = await startSyncHeldInFirstBatch();
+
+        const stopped = SyncManager.stopAll(60_000);
+        release();
+
+        expect(await stopped).toBe(true);
+        await running;
+        // The first batch was sent, so its row is gone: a stop never falls between a send and its delete.
+        expect(api.userSongSetLikeStatus.mock.calls).toEqual([["s1", LikeStatus.Like]]);
+        // The second was never sent and stays queued for its own account.
+        expect((await getRequests(db, USER)).map(x => x.requestId)).toEqual(["second"]);
+        expect(await getDeadLetterRequests(db, USER)).toHaveLength(0);
+        expect(manager.overallSync).not.toHaveBeenCalled();
+        // A stop is not a failure: nothing logged as one, and no backoff.
+        expect(syncError).not.toHaveBeenCalled();
+        expect(manager.failedSyncs).toBe(0);
+        expect(manager.ticksToSkip).toBe(0);
     });
 });
 

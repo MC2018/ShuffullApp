@@ -1,28 +1,36 @@
-import { useCallback, useEffect, useState } from "react";
-import { Platform, ScrollView, Switch, View } from "react-native";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { AppState, Platform, ScrollView, Switch, View } from "react-native";
 import { router } from "expo-router";
 import { useDb } from "@/app/services/db/DbProvider";
 import { useCurrentUser } from "@/app/services/auth/CurrentUserProvider";
 import DbQueries from "@/app/services/db/queries";
 import { AutoDownloader } from "@/app/services/downloader/autoDownloader";
 import { AUTO_DOWNLOAD_TIERS, AutoDownloadTier } from "@/app/tools/autoDownloads";
-import { IconButton, ListRow, Screen, Text } from "@/app/components/ui";
+import { IconButton, ListRow, Screen, Text, TextField } from "@/app/components/ui";
+import { deviceIdentity, renameDevice } from "@/app/services/device";
+import { DEVICE_NAME_MAX_LENGTH, DeviceNameDraft } from "@/app/tools/device";
+import { log } from "@/app/tools/log";
 import { useTheme } from "@/app/theme";
 import { MediaManager } from "@/app/services/media-manager";
 import { usePrefetchSetting } from "@/app/services/prefetch/prefetchSetting";
 import { prefetcher } from "@/app/services/prefetch/Prefetcher";
 import { PREFETCH_CACHE_CAP_BYTES } from "@/app/tools/prefetchCache";
+import { isBatteryRestricted, openBatteryExemption } from "@/app/services/battery/batteryExemption";
 
 const CAP_MB = Math.round(PREFETCH_CACHE_CAP_BYTES / 1024 / 1024);
 
 // App settings: "Load upcoming songs ahead" (ShuffullApp#124), which fetches the next song or two while the current
-// one plays so a skip starts at once, and the list of songs hidden as duplicates (ShuffullApp#219). Development builds
-// also get a Developer section that opens the December recap (ShuffullApp#116) at any time of year, and drives the
-// auto-download engine (ShuffullApp#225) until its real settings screen lands (ShuffullApp#226).
+// one plays so a skip starts at once, this device's name (ShuffullApp#58), Change password (ShuffullApp#158), and the
+// list of songs hidden as duplicates (ShuffullApp#219). On Android, "Background playback" shows whether battery use is
+// Unrestricted and opens the setting (ShuffullApp#242). Development builds also get a Developer section that opens the
+// December recap (ShuffullApp#116) at any time of year, and drives the auto-download engine (ShuffullApp#225) until
+// its real settings screen lands (ShuffullApp#226).
 export default function SettingsScreen() {
     const theme = useTheme();
     const enabled = usePrefetchSetting((state) => state.enabled);
     const loaded = usePrefetchSetting((state) => state.loaded);
+    const deviceName = useDeviceNameField();
+    const batteryRestricted = useBatteryRestricted();
 
     return (
         <Screen>
@@ -59,6 +67,42 @@ export default function SettingsScreen() {
                         Loading upcoming songs ahead is not available on this platform yet.
                     </Text>
                 )}
+                {Platform.OS === "android" && batteryRestricted !== undefined ? (
+                    <>
+                        <ListRow
+                            title="Background playback"
+                            subtitle={batteryRestricted ? "Battery use: Optimised. Tap to set Unrestricted." : "Battery use: Unrestricted."}
+                            onPress={batteryRestricted ? () => void openBatteryExemption() : undefined}
+                        />
+                        <Text variant="caption" color="textFaint">
+                            With the screen off, an optimised app can be put to sleep between songs, and the music stops.
+                            On Samsung phones, also keep Shuffull off the Sleeping apps list.
+                        </Text>
+                    </>
+                ) : null}
+
+                <Text variant="label" color="textMuted" style={{ marginTop: theme.space.lg }}>This device</Text>
+                <TextField
+                    value={deviceName.value}
+                    onChangeText={deviceName.setValue}
+                    onBlur={deviceName.save}
+                    placeholder={deviceName.defaultName}
+                    maxLength={DEVICE_NAME_MAX_LENGTH}
+                    editable={deviceName.loaded}
+                    returnKeyType="done"
+                    autoCapitalize="words"
+                    accessibilityLabel="Device name"
+                />
+                <Text variant="caption" color="textFaint">
+                    What your other devices call this one. Leave it empty for &quot;{deviceName.defaultName}&quot;.
+                </Text>
+
+                <Text variant="label" color="textMuted" style={{ marginTop: theme.space.lg }}>Account</Text>
+                <ListRow
+                    title="Change password"
+                    subtitle="Signs out your other devices."
+                    onPress={() => router.push("/change-password")}
+                />
 
                 <Text variant="label" color="textMuted" style={{ marginTop: theme.space.lg }}>Library</Text>
                 <ListRow
@@ -128,4 +172,74 @@ function AutoDownloadsDevRows() {
             <ListRow title="Run auto-downloads now, no delay" subtitle="Acts on every difference at once." onPress={() => void runNow(0)} />
         </>
     );
+}
+
+/**
+ * The device name field: the name the user chose (empty = the default). It is saved and sent when the field loses
+ * focus, and when the screen closes with an edit unsaved: on a phone, tapping Back with the keyboard up doesn't blur
+ * the field before the screen goes.
+ */
+function useDeviceNameField() {
+    const [value, setValueState] = useState("");
+    const [loaded, setLoaded] = useState(false);
+    const defaultName = deviceIdentity.defaultName();
+    // A ref, so the unmount cleanup sees the latest text. The save rules are DeviceNameDraft's.
+    const draft = useRef(new DeviceNameDraft()).current;
+
+    const setValue = useCallback((text: string) => {
+        draft.typed(text);
+        setValueState(text);
+    }, [draft]);
+
+    const save = useCallback(() => {
+        const text = draft.take();
+        if (text != undefined) {
+            renameDevice(text).catch(e => log.warn("device", "could not save the device name", e));
+        }
+    }, [draft]);
+
+    useEffect(() => {
+        let live = true;
+        deviceIdentity.customName()
+            .then(name => {
+                const shown = draft.loaded(name);
+                if (live && shown != undefined) {
+                    setValueState(shown);
+                }
+            })
+            .catch(e => log.warn("device", "could not read the device name", e))
+            .finally(() => live && setLoaded(true));
+        return () => {
+            live = false;
+            save();
+        };
+    }, [draft, save]);
+
+    return { value, setValue, save, loaded, defaultName };
+}
+
+/** Whether Android is optimising Shuffull's battery use; re-read when the user comes back from the system setting. */
+function useBatteryRestricted(): boolean | undefined {
+    const [restricted, setRestricted] = useState<boolean | undefined>(undefined);
+
+    useEffect(() => {
+        if (Platform.OS !== "android") {
+            return;
+        }
+        let live = true;
+        const read = () => void isBatteryRestricted().then(value => {
+            if (live) {
+                setRestricted(value);
+            }
+        });
+        read();
+        const subscription = AppState.addEventListener("change", state => {
+            if (state === "active") {
+                read();
+            }
+        });
+        return () => { live = false; subscription.remove(); };
+    }, []);
+
+    return restricted;
 }
