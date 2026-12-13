@@ -87,6 +87,7 @@ const unsupported: Prefetcher = {
     want: () => undefined,
     markPlaying: () => undefined,
     filesFor: async () => undefined,
+    onReady: () => () => undefined,
 };
 
 const bridge = desktopShell()?.prefetch;

@@ -29,6 +29,9 @@ export const STORAGE_KEYS = {
     SONG_CACHE_HOST: "SONG_CACHE_HOST",
     // "0" once the user has turned off "Load upcoming songs ahead". Anything else, unset included, means on.
     PREFETCH_UPCOMING: "PREFETCH_UPCOMING",
+    // "1" once this install has asked to set battery use to Unrestricted (services/battery/batteryExemption,
+    // ShuffullApp#242). Never removed: the question is asked once per install.
+    BATTERY_EXEMPTION_OFFERED: "BATTERY_EXEMPTION_OFFERED",
     // JSON SavedRecap { recap, fetchedAt }: the last fetched December recap, keyed by `${RECAP_PREFIX}${userId}:${year}`
     // (recapCacheKey), so the recap screen can still show it offline.
     RECAP_PREFIX: "RECAP:",
