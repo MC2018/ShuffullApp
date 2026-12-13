@@ -36,8 +36,8 @@ const KEEP_SLOT = 32 + 26;
 // The desktop control bar (ShuffullApp#217) replaces the stacked controls from this window width up. Narrower
 // windows, the phone and the plain web build keep the stack.
 const WIDE_MIN_WIDTH = 900;
-// The Keep slot in the bar: KeepControl's 26px glyph. Reserved on every song, so Add to playlist, Download and
-// Lyrics after it never shift sideways between an audition song and any other.
+// The Keep slot in the bar: KeepControl's 26px glyph. Reserved on every song, so Like and Dislike before it never
+// shift sideways between an audition song and any other (the bar packs this side against the progress bar).
 const WIDE_KEEP_SLOT = 26;
 // The bar's middle column (Play and the progress bar): what's left after the screen padding and a budget for the
 // two side columns, kept between these bounds.
@@ -376,11 +376,13 @@ interface WideControlBarProps {
 //
 // Like stays LEFT of Dislike, as everywhere else in the app (a second click on Like makes it Love). Two
 // placeholders are kept on every song, as on the phone layout and for the same reason: the Keep slot, and the
-// Lyrics button, which is invisible rather than removed when a song has none. Either one unmounting would slide
-// the buttons after it, and a mis-tap on the one-way Keep can't be undone.
+// Lyrics button, which is invisible rather than removed when a song has none. This side packs against the
+// progress bar, so either one unmounting would slide the buttons before it - Like and Dislike - and a mis-tap on
+// the one-way Keep can't be undone.
 //
 // The middle column has a fixed width and both sides take an equal share of the rest, so Play sits dead centre
-// in the window whatever the sides hold.
+// in the window whatever the sides hold. Each side packs its controls against the middle column, so the song
+// actions and the volume sit right beside the progress bar rather than out at the window edges.
 function WideControlBar({ song, windowWidth, showToggle, showLyrics, onToggleLyrics, onAddToPlaylist }: WideControlBarProps) {
     const theme = useTheme();
     const insets = useSafeAreaInsets();
@@ -389,7 +391,7 @@ function WideControlBar({ song, windowWidth, showToggle, showLyrics, onToggleLyr
 
     return (
         <View style={{ flexDirection: "row", alignItems: "center", marginTop: theme.space.md, marginBottom: theme.space.lg, paddingBottom: insets.bottom }}>
-            <View style={{ flex: 1, flexDirection: "row", alignItems: "center", gap: theme.space.lg, minWidth: 0 }}>
+            <View style={{ flex: 1, flexDirection: "row", alignItems: "center", justifyContent: "flex-end", gap: theme.space.lg, paddingRight: theme.space.lg, minWidth: 0 }}>
                 <RatingControl songId={songId} gap={theme.space.lg} />
                 <View style={{ width: WIDE_KEEP_SLOT, alignItems: "center" }}>{song.exploratory ? <KeepControl songId={songId} /> : null}</View>
                 <View style={{ width: 1, height: 20, backgroundColor: theme.color.lineStrong }} />
@@ -414,7 +416,7 @@ function WideControlBar({ song, windowWidth, showToggle, showLyrics, onToggleLyr
                 <Transport compact />
                 <Skimmer inline />
             </View>
-            <View style={{ flex: 1, flexDirection: "row", alignItems: "center", justifyContent: "flex-end", minWidth: 0 }}>
+            <View style={{ flex: 1, flexDirection: "row", alignItems: "center", justifyContent: "flex-start", paddingLeft: theme.space.lg, minWidth: 0 }}>
                 <VolumeControl width={112} />
             </View>
         </View>
