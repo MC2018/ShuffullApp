@@ -380,7 +380,8 @@ interface WideControlBarProps {
 // the buttons after it, and a mis-tap on the one-way Keep can't be undone.
 //
 // The middle column has a fixed width and both sides take an equal share of the rest, so Play sits dead centre
-// in the window whatever the sides hold.
+// in the window whatever the sides hold. Each side packs its controls against the middle column, so the song
+// actions and the volume sit right beside the progress bar rather than out at the window edges.
 function WideControlBar({ song, windowWidth, showToggle, showLyrics, onToggleLyrics, onAddToPlaylist }: WideControlBarProps) {
     const theme = useTheme();
     const insets = useSafeAreaInsets();
@@ -389,7 +390,7 @@ function WideControlBar({ song, windowWidth, showToggle, showLyrics, onToggleLyr
 
     return (
         <View style={{ flexDirection: "row", alignItems: "center", marginTop: theme.space.md, marginBottom: theme.space.lg, paddingBottom: insets.bottom }}>
-            <View style={{ flex: 1, flexDirection: "row", alignItems: "center", gap: theme.space.lg, minWidth: 0 }}>
+            <View style={{ flex: 1, flexDirection: "row", alignItems: "center", justifyContent: "flex-end", gap: theme.space.lg, paddingRight: theme.space.lg, minWidth: 0 }}>
                 <RatingControl songId={songId} gap={theme.space.lg} />
                 <View style={{ width: WIDE_KEEP_SLOT, alignItems: "center" }}>{song.exploratory ? <KeepControl songId={songId} /> : null}</View>
                 <View style={{ width: 1, height: 20, backgroundColor: theme.color.lineStrong }} />
@@ -414,7 +415,7 @@ function WideControlBar({ song, windowWidth, showToggle, showLyrics, onToggleLyr
                 <Transport compact />
                 <Skimmer inline />
             </View>
-            <View style={{ flex: 1, flexDirection: "row", alignItems: "center", justifyContent: "flex-end", minWidth: 0 }}>
+            <View style={{ flex: 1, flexDirection: "row", alignItems: "center", justifyContent: "flex-start", paddingLeft: theme.space.lg, minWidth: 0 }}>
                 <VolumeControl width={112} />
             </View>
         </View>
