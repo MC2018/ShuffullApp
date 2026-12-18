@@ -83,6 +83,8 @@ export function createNativeDownloadAdapter(): DownloadAdapter {
             return snapshot(network);
         },
 
+        freeBytes: () => FileSystem.getFreeDiskStorageAsync(),
+
         listSongFiles: () => FileSystem.readDirectoryAsync(musicFolder),
 
         async prepare() {

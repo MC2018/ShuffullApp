@@ -28,7 +28,7 @@ function makeDb(): GenericDb {
             exploratory INTEGER NOT NULL DEFAULT 0,
             tags_stale INTEGER NOT NULL DEFAULT 0, hook_start_percent REAL
         );
-        CREATE TABLE downloaded_songs (downloaded_song_id TEXT PRIMARY KEY, song_id TEXT NOT NULL);
+        CREATE TABLE downloaded_songs (downloaded_song_id TEXT PRIMARY KEY, song_id TEXT NOT NULL, source TEXT NOT NULL DEFAULT 'manual');
     `);
     return drizzle(sqlite) as unknown as GenericDb;
 }

@@ -9,6 +9,8 @@ import { derivePhase, describeDownloadNotification, DownloadNotification, Networ
 import { decideArtDownload, decideSongDownload } from "../../tools/downloadFailure";
 import { createDiskReconciler, ListSongFiles } from "./reconcileDownloads";
 import { log } from "../../tools/log";
+import { DownloadSource } from "../../tools/autoDownloads";
+import { pickNextDownload } from "./pickNextDownload";
 
 /**
  * What one fetch came back with, in the shape decideSongDownload reads. Undefined when there was no response at all
@@ -35,6 +37,11 @@ export interface DownloadAdapter {
     canDownloadNow(): Promise<boolean>;
     /** The last network state seen, for the published phase only. */
     network(): Promise<NetworkSnapshot>;
+    /**
+     * Free bytes on the volume the store writes to, for the auto-download floor (ShuffullApp#225). Undefined, or a
+     * missing method, means unknown: automatic downloads then wait (pickNextDownload fails closed).
+     */
+    freeBytes?(): Promise<number | undefined>;
     /** Lists the music folder, for reconcileWithDisk. */
     listSongFiles: ListSongFiles;
     /** Runs once at start, before anything touches the store (native creates its folders here). */
@@ -168,6 +175,9 @@ export class DownloadQueueRunner {
     private hashMismatches = new Map<string, number>();
     // Rows dropped since the last song that actually downloaded; bounds a failure that hits every song alike.
     private consecutiveDrops = 0;
+    // The last look at the queue stopped at the free-space floor: only auto downloads are left, and none fits
+    // (ShuffullApp#225).
+    private lowSpace = false;
     // Matches downloaded_songs to the music folder (see reconcileWithDisk).
     private readonly reconcile: () => Promise<void>;
     private watchdog: ReturnType<typeof setInterval> | undefined;
@@ -345,8 +355,11 @@ export class DownloadQueueRunner {
             }
         }
 
-        // Not queued, but recorded: a file already on disk is a download, even if no row says so yet.
+        // Not queued, but recorded: a file already on disk is a download, even if no row says so yet. Asking for the
+        // playlist by hand also makes its songs the user's, including any the auto-download rules already fetched:
+        // the rules can no longer remove them.
         await DbQueries.addDownloadedSongs(this.db, alreadyDownloaded);
+        await DbQueries.markDownloadsManual(this.db, alreadyDownloaded);
         await DbQueries.addToDownloadQueue(this.db, toQueue, priority);
         if (toQueue.length > 0) {
             this.startNewRun();
@@ -355,6 +368,15 @@ export class DownloadQueueRunner {
         await this.publishStatus();
         void this.kick();
         return { queued: toQueue.length, alreadyDownloaded: alreadyDownloaded.length };
+    }
+
+    /** The auto-download runner changed the queue: show it, and start on any new work. */
+    public async notifyQueueChanged() {
+        if (this.adapter == undefined) {
+            return;
+        }
+        await this.publishStatus();
+        void this.kick();
     }
 
     /** New work (or a cleared queue) starts a new run, so "Skipped N" describes this run, not every one since launch. */
@@ -465,6 +487,7 @@ export class DownloadQueueRunner {
                 queuedCount,
                 network: await adapter.network(),
                 wifiOnly: adapter.wifiOnly,
+                lowSpace: this.lowSpace,
             });
             const shown = this.shownInFlight();
             useDownloadStatus.getState().setStatus({
@@ -483,7 +506,7 @@ export class DownloadQueueRunner {
         if (background == undefined) {
             return;
         }
-        if (!shouldHoldForegroundService({ paused: this.paused, downloading: this.downloading, queuedCount })) {
+        if (!shouldHoldForegroundService({ paused: this.paused, downloading: this.downloading, queuedCount, lowSpace: this.lowSpace })) {
             background.release();
             return;
         }
@@ -517,11 +540,16 @@ export class DownloadQueueRunner {
     /**
      * Takes the first row no other worker holds and records it in `claim` (and `claimed`), which the worker releases
      * after any backoff. Two workers can read the same head at once, so the claim is made after the read, and a row
-     * another worker took meanwhile just means looking again without it.
+     * another worker took meanwhile just means looking again without it. Auto rows wait while they don't fit above
+     * the free-space floor (pickNextDownload).
      */
     private async claimNext(claim: Claim): Promise<DownloadQueue | undefined> {
+        const adapter = this.adapter;
+        const freeBytes = async () => adapter?.freeBytes?.();
         for (;;) {
-            const next = await DbQueries.getFromDownloadQueue(this.db, [...this.claimed]);
+            const picked = await pickNextDownload(this.db, freeBytes, [...this.claimed]);
+            this.lowSpace = picked.lowSpace;
+            const next = picked.row;
 
             if (next == undefined) {
                 return undefined;
@@ -584,7 +612,7 @@ export class DownloadQueueRunner {
             // Already in the music folder: an earlier run moved it in, then died before recording it. Record it
             // rather than just dropping the row, or it is on disk but never listed or offered offline.
             if (onDisk) {
-                await this.recordDownloaded(song.songId);
+                await this.recordDownloaded(song.songId, nextDownload.source);
                 return "skipped";
             }
 
@@ -649,7 +677,7 @@ export class DownloadQueueRunner {
                 return "skipped";
             }
 
-            await this.recordDownloaded(song.songId);
+            await this.recordDownloaded(song.songId, nextDownload.source);
             this.consecutiveDrops = 0;
             useDownloadStatus.getState().setStatus({ completedCount: useDownloadStatus.getState().status.completedCount + 1 });
             return "downloaded";
@@ -670,8 +698,7 @@ export class DownloadQueueRunner {
         }
     }
 
-    private async recordDownloaded(songId: string) {
-        await DbQueries.addDownloadedSong(this.db, songId);
-        await DbQueries.removeFromDownloadQueue(this.db, songId);
+    private async recordDownloaded(songId: string, source: DownloadSource) {
+        await DbQueries.recordQueuedDownload(this.db, songId, source);
     }
 }

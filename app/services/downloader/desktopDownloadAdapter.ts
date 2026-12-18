@@ -36,6 +36,8 @@ export function createDesktopDownloadAdapter(media: DesktopMediaStore): Download
         },
         canDownloadNow: async () => isOnline(),
         network: async () => ({ isInternetReachable: isOnline(), type: undefined }),
+        // A shell built before freeBytes existed reads as unknown: automatic downloads wait (ShuffullApp#225).
+        freeBytes: async () => media.freeBytes?.(),
         listSongFiles: (songFileNames) => listStoredSongFiles(media, songFileNames),
         watch(onChange) {
             // "Offline" the moment the connection drops, and the queue picks back up the moment it returns.

@@ -40,9 +40,10 @@ function makeDb(): GenericDb {
         CREATE TABLE download_queue (
             download_queue_id TEXT PRIMARY KEY,
             song_id TEXT NOT NULL UNIQUE,
-            priority INTEGER NOT NULL
+            priority INTEGER NOT NULL,
+            source TEXT NOT NULL DEFAULT 'manual'
         );
-        CREATE TABLE downloaded_songs (downloaded_song_id TEXT PRIMARY KEY, song_id TEXT NOT NULL);
+        CREATE TABLE downloaded_songs (downloaded_song_id TEXT PRIMARY KEY, song_id TEXT NOT NULL, source TEXT NOT NULL DEFAULT 'manual');
         CREATE TABLE playlist_songs (playlist_song_id TEXT PRIMARY KEY, playlist_id TEXT NOT NULL, song_id TEXT NOT NULL);
     `);
     return drizzle(sqlite) as unknown as GenericDb;

@@ -20,6 +20,11 @@ export interface DesktopMediaStore {
     /** The file names stored under `kind`. Absent in a desktop shell built before ShuffullApp#56. */
     list?: (kind: MediaKind) => Promise<string[]>;
     remove: (kind: MediaKind, fileName: string) => Promise<void>;
+    /**
+     * Bytes free on the store's disk, or undefined when unreadable (ShuffullApp#225). Absent in a desktop shell built
+     * before then; automatic downloads then wait, since the free-space floor can't be checked.
+     */
+    freeBytes?: () => Promise<number | undefined>;
     onProgress: (callback: (progress: { kind: MediaKind; fileName: string; received: number; total: number }) => void) => () => void;
 }
 

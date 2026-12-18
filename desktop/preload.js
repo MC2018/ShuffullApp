@@ -43,6 +43,8 @@ contextBridge.exposeInMainWorld("shuffull", {
         /** The file names stored under `kind`, so the Downloads list can be matched to the store in one call. */
         list: (kind) => ipcRenderer.invoke("shuffull:media:list", { kind }),
         remove: (kind, fileName) => ipcRenderer.invoke("shuffull:media:delete", { kind, fileName }),
+        /** Bytes free on the store's disk, or undefined when unreadable. For the auto-download floor. */
+        freeBytes: () => ipcRenderer.invoke("shuffull:media:free-bytes"),
         /** `callback({ kind, fileName, received, total })` as a download progresses. Returns an unsubscribe function. */
         onProgress: (callback) => {
             const listener = (_event, progress) => callback(progress);

@@ -40,6 +40,7 @@ import m0035 from './0035_genre_jam_user.sql';
 import m0036 from './0036_song_duplicate_reports.sql';
 import m0037 from './0037_add_play_next_intents.sql';
 import m0038 from './0038_add_listen_device_id.sql';
+import m0039 from './0039_auto_downloads.sql';
 
   export default {
     journal,
@@ -82,7 +83,8 @@ m0034,
 m0035,
 m0036,
 m0037,
-m0038
+m0038,
+m0039
     }
   }
   

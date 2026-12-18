@@ -9,6 +9,7 @@ import { useServerReachability } from "../connectivity/serverReachability";
 import { reconcilePlayNext, startPlayNext } from "../song-requests/playNext";
 import { checkInDeviceOnReconnect, startDeviceCheckIn } from "../device";
 import { SyncManager } from "./SyncManager";
+import { AutoDownloader } from "../downloader/autoDownloader";
 
 interface SyncManagerProviderProps {
     userId: string;
@@ -25,6 +26,9 @@ export default function SyncManagerProvider({ userId }: SyncManagerProviderProps
     const [syncManager, setSyncManager] = useState<SyncManager | null>(null);
 
     useEffect(() => {
+        // Auto-downloads (ShuffullApp#225) run for the signed-in user on their own timer and after every sync.
+        const autoDownloader = AutoDownloader.shared(db);
+        autoDownloader.start(userId);
         // Play-next intents queue their song once a sync brings it down (ShuffullApp#108).
         const stopPlayNext = startPlayNext(db, api, userId);
         // Tells the server this install is open: now (a start signed in, or a login) and on each foreground
@@ -32,7 +36,10 @@ export default function SyncManagerProvider({ userId }: SyncManagerProviderProps
         const stopDeviceCheckIn = startDeviceCheckIn(api);
         // A 401 on a token a password change has just replaced isn't this session ending (see logoutUnlessReplaced).
         const instance = new SyncManager(db, api, userId, () => logoutUnlessReplaced(api, logout),
-            () => void reconcilePlayNext({ readRequests: true }));
+            () => {
+                void reconcilePlayNext({ readRequests: true });
+                autoDownloader.runAfterSync();
+            });
         setSyncManager(instance);
         const reachability = useServerReachability.getState();
         reachability.setCheckNow(() => instance.syncNow());
@@ -59,6 +66,7 @@ export default function SyncManagerProvider({ userId }: SyncManagerProviderProps
             network.remove();
             appState.remove();
             instance.dispose();
+            autoDownloader.stop(userId);
             stopPlayNext();
             stopDeviceCheckIn();
             setSyncManager(null);
