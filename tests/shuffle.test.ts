@@ -74,11 +74,11 @@ describe("shuffle window", () => {
         const candidates = pool(0, 100);
         const window = shuffleWindowSize(candidates);
 
-        expect(window).toBe(30);   // 30% of 100
+        expect(window).toBe(10);   // 10% of 100
         for (let r = 0; r < 1; r += 0.01) {
             const picked = selectNextSong(candidates, () => r)!;
             const index = candidates.findIndex((c) => c.songId === picked);
-            expect(index).toBeLessThan(30);
+            expect(index).toBeLessThan(10);
         }
     });
 
@@ -102,7 +102,30 @@ describe("shuffle window", () => {
         // findIndex returns -1 when nothing is unplayed; reading that as a count would be nonsense. The old code
         // used `?? 0`, which does not catch -1 - it only survived because Math.max discarded it.
         const candidates = pool(0, 10);
-        expect(shuffleWindowSize(candidates)).toBe(3);
+        expect(shuffleWindowSize(candidates)).toBe(3);   // 10% would be 1; the floor of 3 applies
+    });
+
+    it("waits for about 90% of a large played-through pool before a song can return", () => {
+        // ShuffullApp#240: a big genre jam repeated songs too early at 30%. getFilteredSong caps the pool at 500.
+        expect(shuffleWindowSize(pool(0, 500))).toBe(50);
+        expect(shuffleWindowSize(pool(0, 250))).toBe(25);
+    });
+
+    it("keeps a small played-through playlist shuffled rather than in a fixed loop", () => {
+        // At 10% any pool under 20 songs would get a window of 1, which always takes the oldest song and so
+        // replays the playlist in the same order forever. The floor keeps 3 to choose from.
+        expect(shuffleWindowSize(pool(0, 15))).toBe(3);
+        expect(shuffleWindowSize(pool(0, 4))).toBe(3);   // still never the just-played tail
+        expect(shuffleWindowSize(pool(0, 2))).toBe(1);
+    });
+
+    it("still plays a newly added song next in a small playlist", () => {
+        // The floor of 3 is for fully played pools only; it must not let re-listens crowd out a new song.
+        for (const candidates of [pool(1, 4), pool(2, 5)]) {
+            for (let r = 0; r < 1; r += 0.01) {
+                expect(selectNextSong(candidates, () => r)!.startsWith("new-")).toBe(true);
+            }
+        }
     });
 
     it("uses the whole pool only while nothing has been played", () => {
