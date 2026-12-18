@@ -83,6 +83,7 @@ from the approved Oxblood mockup.
 | `color.accentWash` | `rgba(194,91,84,0.10)` | Subtle tinted card/CTA backgrounds, art "bleed" |
 | `color.onAccent` | `#ffffff` *(verify, see note)* | Text/icon sitting on the accent fill |
 | `color.positive` | `#6f9e7e` | "Downloaded / synced" indicators (optional) |
+| `color.warn` | `#d6a35c` | A caution that isn't an error (a plan that would break the free-space floor) |
 | `color.neutralFill` | `#2a2326` | **Dislike** active state (deliberately not red — accent is already red) |
 
 > **Contrast note:** the mockup used near-black text (`#2a1012`) on the accent. Before

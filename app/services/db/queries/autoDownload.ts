@@ -86,12 +86,6 @@ export async function deleteDownloadRowsByHand(db: GenericDb, songId: string, no
     });
 }
 
-/** How many songs the user has cancelled by hand, which the rules won't download. */
-export async function countAutoDownloadBlocks(db: GenericDb): Promise<number> {
-    const rows = await db.select({ n: sql<number>`count(*)` }).from(autoDownloadBlockTable);
-    return Number(rows[0]?.n ?? 0);
-}
-
 /** Lets the rules download every song the user cancelled by hand. */
 export async function clearAutoDownloadBlocks(db: GenericDb): Promise<void> {
     await db.delete(autoDownloadBlockTable);
@@ -173,6 +167,16 @@ export async function getDownloadSources(db: GenericDb): Promise<{ downloaded: M
         }
     }
     return { downloaded, queued: new Map(queuedRows.map((x) => [x.songId, x.source])) };
+}
+
+/** Who asked for this downloaded song, or null when it isn't downloaded. A duplicate row counts as manual if either says so. */
+export async function getDownloadedSongSource(db: GenericDb, songId: string): Promise<DownloadSource | null> {
+    const rows = await db.select({ source: downloadedSongTable.source }).from(downloadedSongTable)
+        .where(eq(downloadedSongTable.songId, songId));
+    if (!rows.length) {
+        return null;
+    }
+    return rows.some((x) => x.source === "manual") ? "manual" : "auto";
 }
 
 export async function getAutoDownloadPending(db: GenericDb): Promise<PendingDifference[]> {

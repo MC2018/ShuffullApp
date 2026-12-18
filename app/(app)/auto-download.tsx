@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Pressable, ScrollView, Switch, View } from "react-native";
 import { router, useFocusEffect } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
@@ -56,6 +56,8 @@ export default function AutoDownloadScreen() {
     const userId = useCurrentUser();
     const supported = downloadsSupported();
     const completedCount = useDownloadStatus((s) => s.status.completedCount);
+    // Desktop downloads over any network (desktopDownloadAdapter); absent means Wi-Fi only, as on a phone.
+    const wifiOnly = useDownloadStatus((s) => s.status.wifiOnly) !== false;
     const [settings, setSettings] = useState<AutoDownloadSettings | null>(null);
     const [library, setLibrary] = useState<LibraryState | null>(null);
     const [storage, setStorage] = useState<DeviceStorage>({ freeBytes: undefined, totalBytes: undefined });
@@ -74,16 +76,21 @@ export default function AutoDownloadScreen() {
         setStorage(nextStorage);
     }, [db, userId]);
 
-    // On focus, and again as downloads land (saved space and free space both move).
-    useFocusEffect(
-        useCallback(() => {
-            if (supported) {
-                load().catch((e) => log.warn("auto-downloads", "Loading the Auto-download screen failed.", e));
-            }
-            // completedCount isn't read: it is here so a finished download re-runs this while the screen is open.
-            // eslint-disable-next-line react-hooks/exhaustive-deps
-        }, [supported, load, completedCount]),
-    );
+    const reload = useCallback(() => {
+        if (supported) {
+            load().catch((e) => log.warn("auto-downloads", "Loading the Auto-download screen failed.", e));
+        }
+    }, [supported, load]);
+
+    // On focus, and again as downloads land while the screen is open (saved space and free space both move).
+    useFocusEffect(reload);
+    const seenCompleted = useRef(completedCount);
+    useEffect(() => {
+        if (completedCount !== seenCompleted.current) {
+            seenCompleted.current = completedCount;
+            reload();
+        }
+    }, [completedCount, reload]);
 
     const plan = useMemo(() => {
         if (!settings || !library) {
@@ -305,8 +312,8 @@ export default function AutoDownloadScreen() {
                 ) : null}
 
                 <Text variant="caption" color="textFaint" style={{ marginTop: theme.space.md }}>
-                    Downloads only over Wi-Fi. Changes apply after 10 minutes. These settings are for this device only,
-                    whoever is signed in.
+                    {wifiOnly ? "Downloads only over Wi-Fi. " : ""}Changes apply after 10 minutes. These settings are for
+                    this device only, whoever is signed in.
                 </Text>
             </ScrollView>
         </Screen>

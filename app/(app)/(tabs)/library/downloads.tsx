@@ -78,7 +78,7 @@ export default function LocalDownloadsScreen() {
     };
 
     const confirmClearQueue = () => {
-        showAlert("Clear queue", `Remove all ${status.queuedCount} queued songs? Nothing already saved is affected. Auto-download won't queue these songs again until you download one yourself.`, [
+        showAlert("Clear queue", `Remove all ${status.queuedCount} queued songs? Nothing already saved is affected. Auto-download won't queue these songs again unless you download them yourself (or allow it on the Auto-download screen).`, [
             { text: "Cancel", style: "cancel" },
             { text: "Clear", style: "destructive", onPress: () => downloader?.clearQueue() },
         ]);

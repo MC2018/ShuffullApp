@@ -383,8 +383,8 @@ export const autoDownloadPendingTable = sqliteTable("auto_download_pending", {
     firstSeenAt: integer("first_seen_at", { mode: "timestamp_ms" }).notNull(),
 });
 
-// Songs the user took out of the download queue by hand while the rules had queued them (ShuffullApp#226). The rules
-// skip these, so a cancel sticks instead of coming back 10 minutes later. Asking for the song by hand again (any manual
+// Songs the user took off this device by hand (removed from the queue, Clear, or a deleted download), whoever queued
+// them (ShuffullApp#226). The rules skip these, so a cancel sticks instead of coming back 10 minutes later. Asking for the song by hand again (any manual
 // queue add) clears its row, and the Auto-download screen can clear them all. A user decision that lives only here, so a
 // schema rebuild keeps it (db/recovery.ts).
 export const autoDownloadBlockTable = sqliteTable("auto_download_blocks", {

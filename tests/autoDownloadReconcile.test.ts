@@ -9,9 +9,10 @@ import {
     applyAutoDownloadPlan,
     blockAutoDownloads,
     clearAutoDownloadBlocks,
-    countAutoDownloadBlocks,
     countAutoDownloadPending,
+    getAutoDownloadBlocks,
     getAutoDownloadSettings,
+    getDownloadedSongSource,
     saveAutoDownloadSettings,
 } from "@/app/services/db/queries/autoDownload";
 import { addToDownloadQueue } from "@/app/services/db/queries/downloadQueue";
@@ -333,6 +334,22 @@ describe("hand cancels", () => {
         expect(rows("auto_download_blocks")).toEqual([]);
     });
 
+    it("Keep offline on an auto download makes it the user's, so the rules never wind it down", async () => {
+        await saveAutoDownloadSettings(db, { tier: "liked" });
+        addSong("a", { likeStatus: 1 });
+        await addDownloadedSong(db, "a", "auto");
+        expect(await getDownloadedSongSource(db, "a")).toBe("auto");
+
+        await markDownloadsManual(db, ["a"]); // the song's download button: Keep offline
+        expect(await getDownloadedSongSource(db, "a")).toBe("manual");
+
+        await saveAutoDownloadSettings(db, { tier: "off" });
+        await reconcile(T0);
+        expect(await reconcile(T0 + 60 * MINUTE)).toMatchObject({ removed: 0, deleted: [] });
+        expect(rows("downloaded_songs")).toEqual([expect.objectContaining({ song_id: "a", source: "manual" })]);
+        expect(await getDownloadedSongSource(db, "nope")).toBeNull();
+    });
+
     it("Clear blocks every song it took out, whoever queued it", async () => {
         await saveAutoDownloadSettings(db, { tier: "liked" });
         addSong("a", { likeStatus: 1 });
@@ -426,11 +443,11 @@ describe("hand cancels", () => {
         await saveAutoDownloadSettings(db, { tier: "liked" });
         addSong("a", { likeStatus: 1 });
         await blockAutoDownloads(db, ["a"]);
-        expect(await countAutoDownloadBlocks(db)).toBe(1);
+        expect((await getAutoDownloadBlocks(db)).size).toBe(1);
 
         await clearAutoDownloadBlocks(db);
 
-        expect(await countAutoDownloadBlocks(db)).toBe(0);
+        expect((await getAutoDownloadBlocks(db)).size).toBe(0);
         await queuedByRules(["a"], T0);
     });
 });

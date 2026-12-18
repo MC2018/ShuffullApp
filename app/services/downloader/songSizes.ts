@@ -1,5 +1,6 @@
 import { GenericDb } from "../db/GenericDb";
 import { ApiClient } from "../api/ApiClient";
+import { ApiStatusFailureError } from "../api/errors";
 import { getSongSizes, replaceSongSizes } from "../db/queries/autoDownload";
 import { setSongSizeSource, sizeSourceFrom } from "../../tools/autoDownloads";
 import { log } from "../../tools/log";
@@ -36,12 +37,17 @@ export async function refreshSongSizes(db: GenericDb, api: ApiClient, userId: st
     if (!options?.force && lastFetch?.userId === userId && now - lastFetch.atMs < REFRESH_EVERY_MS) {
         return;
     }
-    lastFetch = { userId, atMs: now };
     try {
         const sizes = await api.songGetSizes();
         await replaceSongSizes(db, sizes);
         setSongSizeSource(sizeSourceFrom(new Map(sizes.map((x) => [x.songId, x.audioBytes + x.artBytes]))));
+        lastFetch = { userId, atMs: now };
     } catch (e) {
+        // A failure tries again on the next sync. Only an API without the endpoint waits the full interval: it won't
+        // have grown one in the meantime.
+        if (e instanceof ApiStatusFailureError && e.status === 404) {
+            lastFetch = { userId, atMs: now };
+        }
         log.info("auto-downloads", "Fetching song sizes failed; keeping the last ones (or the average).", e);
     }
 }

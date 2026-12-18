@@ -12,7 +12,7 @@ import {
     deleteDownloadRowsByHand,
 } from "../db/queries/autoDownload";
 import { Song } from "../db/models";
-import { diffAutoDownloads, fileHashesToDelete, planReconcile, wantedSongIds, wantsAnything } from "../../tools/autoDownloads";
+import { diffAutoDownloads, fileHashesToDelete, planReconcile, wantedUnblockedSongIds, wantsAnything } from "../../tools/autoDownloads";
 
 export interface ReconcileResult {
     /** Songs queued as auto downloads this run. */
@@ -48,12 +48,13 @@ export async function reconcileAutoDownloads(input: {
     // A song the user cancelled by hand is never wanted (ShuffullApp#226), so the cancel sticks.
     const blocked = await getAutoDownloadBlocks(db);
     const wanted = wantsAnything(settings)
-        ? wantedSongIds({
+        ? wantedUnblockedSongIds({
             settings,
             songs: await getAutoDownloadCandidates(db, userId),
             playlists: await getAutoDownloadPlaylists(db, userId),
+            blocked,
             nowMs,
-        }).filter((x) => !blocked.has(x))
+        })
         : [];
     const { downloaded, queued } = await getDownloadSources(db);
     const differences = diffAutoDownloads({ wanted, downloaded, queued, protectedIds: input.protectedIds });

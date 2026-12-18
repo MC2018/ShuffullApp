@@ -233,6 +233,20 @@ export function wantedSongIds(input: {
         .map((x) => x.songId);
 }
 
+/**
+ * What a run actually fetches: the wanted songs minus the ones the user cancelled by hand (ShuffullApp#226), so a
+ * cancel sticks. Shared by the reconciler and the screen's sizes, so the two can't disagree.
+ */
+export function wantedUnblockedSongIds(input: {
+    settings: AutoDownloadSettings;
+    songs: readonly CandidateSong[];
+    playlists: readonly CandidatePlaylist[];
+    blocked: ReadonlySet<string>;
+    nowMs: number;
+}): string[] {
+    return wantsAnything(input.settings) ? wantedSongIds(input).filter((x) => !input.blocked.has(x)) : [];
+}
+
 // ── The difference, and the delay ────────────────────────────────────────────────────────────────────────────────
 
 export type PendingAction = "add" | "remove";
@@ -466,8 +480,7 @@ export function planSizes(input: {
 }): AutoDownloadPlanSizes {
     const { settings, songs, playlists, downloaded, blocked, sizes, nowMs } = input;
     const none: AutoDownloadSettings = { ...settings, tier: "off", mixWeeks: 0, subscriptions: false, playlistIds: [] };
-    const wanted = (rules: AutoDownloadSettings) =>
-        wantsAnything(rules) ? wantedSongIds({ settings: rules, songs, playlists, nowMs }).filter((x) => !blocked.has(x)) : [];
+    const wanted = (rules: AutoDownloadSettings) => wantedUnblockedSongIds({ settings: rules, songs, playlists, blocked, nowMs });
     const tally = (ids: Iterable<string>): SizeTally => {
         let count = 0;
         let bytes = 0;
