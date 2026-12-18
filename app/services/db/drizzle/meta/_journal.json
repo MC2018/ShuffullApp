@@ -281,6 +281,13 @@
       "when": 1797145939357,
       "tag": "0039_auto_downloads",
       "breakpoints": true
+    },
+    {
+      "idx": 40,
+      "version": "6",
+      "when": 1797611575924,
+      "tag": "0040_device_auto_download_settings",
+      "breakpoints": true
     }
   ]
 }

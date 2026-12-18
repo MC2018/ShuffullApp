@@ -2,10 +2,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { AppState, Platform, ScrollView, Switch, View } from "react-native";
 import { router } from "expo-router";
 import { useDb } from "@/app/services/db/DbProvider";
-import { useCurrentUser } from "@/app/services/auth/CurrentUserProvider";
 import DbQueries from "@/app/services/db/queries";
 import { AutoDownloader } from "@/app/services/downloader/autoDownloader";
-import { AUTO_DOWNLOAD_TIERS, AutoDownloadTier } from "@/app/tools/autoDownloads";
 import { IconButton, ListRow, Screen, Text, TextField } from "@/app/components/ui";
 import { deviceIdentity, renameDevice } from "@/app/services/device";
 import { DEVICE_NAME_MAX_LENGTH, DeviceNameDraft } from "@/app/tools/device";
@@ -22,9 +20,9 @@ const CAP_MB = Math.round(PREFETCH_CACHE_CAP_BYTES / 1024 / 1024);
 // App settings: "Load upcoming songs ahead" (ShuffullApp#124), which fetches the next song or two while the current
 // one plays so a skip starts at once, this device's name (ShuffullApp#58), Change password (ShuffullApp#158), and the
 // list of songs hidden as duplicates (ShuffullApp#219). On Android, "Background playback" shows whether battery use is
-// Unrestricted and opens the setting (ShuffullApp#242). Development builds also get a Developer section that opens the
-// December recap (ShuffullApp#116) at any time of year, and drives the auto-download engine (ShuffullApp#225) until
-// its real settings screen lands (ShuffullApp#226).
+// Unrestricted and opens the setting (ShuffullApp#242). "Auto-download" opens this device's rules (ShuffullApp#226).
+// Development builds also get a Developer section that opens the December recap (ShuffullApp#116) at any time of year,
+// and runs the auto-download engine (ShuffullApp#225) on demand.
 export default function SettingsScreen() {
     const theme = useTheme();
     const enabled = usePrefetchSetting((state) => state.enabled);
@@ -96,6 +94,11 @@ export default function SettingsScreen() {
                 <Text variant="caption" color="textFaint">
                     What your other devices call this one. Leave it empty for &quot;{deviceName.defaultName}&quot;.
                 </Text>
+                <ListRow
+                    title="Auto-download"
+                    subtitle="Keep songs offline by rule: loved, liked, your library, the latest mixes."
+                    onPress={() => router.push("/auto-download")}
+                />
 
                 <Text variant="label" color="textMuted" style={{ marginTop: theme.space.lg }}>Account</Text>
                 <ListRow
@@ -132,33 +135,25 @@ export default function SettingsScreen() {
     );
 }
 
-// Developer-only stand-in for the auto-downloads settings (ShuffullApp#226 builds the real screen). Tap the tier to
-// step through the ladder; "Run now" runs one pass with the usual 10-minute hold; "Run now, no delay" acts at once.
+// Developer-only hooks for the auto-download engine (ShuffullApp#225); the rules themselves are on the Auto-download
+// screen (ShuffullApp#226). "Run now" runs one pass with the usual 10-minute hold; "Run now, no delay" acts at once.
 function AutoDownloadsDevRows() {
     const db = useDb();
-    const userId = useCurrentUser();
-    const [tier, setTier] = useState<AutoDownloadTier | undefined>();
     const [status, setStatus] = useState("");
 
     const refresh = useCallback(async () => {
-        setTier((await DbQueries.getAutoDownloadSettings(db, userId)).tier);
+        const { tier } = await DbQueries.getAutoDownloadSettings(db);
         const pending = await DbQueries.countAutoDownloadPending(db);
         const last = AutoDownloader.shared(db).lastResult;
         setStatus(
-            `Waiting: ${pending.add} to add, ${pending.remove} to remove.` +
+            `Tier ${tier}. Waiting: ${pending.add} to add, ${pending.remove} to remove.` +
             (last ? ` Last run ${new Date(last.atMs).toLocaleTimeString()}: queued ${last.enqueued}, removed ${last.removed}.` : " No run yet."),
         );
-    }, [db, userId]);
+    }, [db]);
 
     useEffect(() => {
         void refresh();
     }, [refresh]);
-
-    const nextTier = async () => {
-        const next = AUTO_DOWNLOAD_TIERS[(AUTO_DOWNLOAD_TIERS.indexOf(tier ?? "off") + 1) % AUTO_DOWNLOAD_TIERS.length];
-        await DbQueries.saveAutoDownloadSettings(db, userId, { tier: next });
-        await refresh();
-    };
 
     const runNow = async (delayMs?: number) => {
         await AutoDownloader.shared(db).run({ delayMs });
@@ -167,8 +162,7 @@ function AutoDownloadsDevRows() {
 
     return (
         <>
-            <ListRow title={`Auto-download tier: ${tier ?? "…"}`} subtitle={status} onPress={() => void nextTier()} />
-            <ListRow title="Run auto-downloads now" subtitle="Changes still wait 10 minutes." onPress={() => void runNow()} />
+            <ListRow title="Run auto-downloads now" subtitle={`Changes still wait 10 minutes. ${status}`} onPress={() => void runNow()} />
             <ListRow title="Run auto-downloads now, no delay" subtitle="Acts on every difference at once." onPress={() => void runNow(0)} />
         </>
     );

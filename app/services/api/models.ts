@@ -443,6 +443,17 @@ export const DeletedSongsPageSchema = z.object({
 export type DeletedSong = z.infer<typeof DeletedSongSchema>;
 export type DeletedSongsPage = z.infer<typeof DeletedSongsPageSchema>;
 
+// GET /api/v1/songs/sizes (Shuffull#151): what each song in the caller's library weighs on disk, for the auto-download
+// screen and the free-space floor (ShuffullApp#226). A song whose audio file is missing on the server is left out;
+// artBytes is 0 for a song with no album art.
+export const SongSizeSchema = z.object({
+    songId: z.string(),
+    audioBytes: z.number(),
+    artBytes: z.number(),
+});
+export const SongSizesResponseSchema = SongSizeSchema.array();
+export type SongSize = z.infer<typeof SongSizeSchema>;
+
 /** The body of POST /api/v1/song-requests: the song's source id, plus what the user saw, for display. */
 export interface CreateSongRequestPayload {
     externalSongId: string;

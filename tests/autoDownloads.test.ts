@@ -2,20 +2,26 @@ import { describe, it, expect } from "vitest";
 import {
     AUTO_DOWNLOAD_DELAY_MS,
     AutoDownloadSettings,
+    AVERAGE_SONG_BYTES,
     autoDownloadFits,
     CandidatePlaylist,
     CandidateSong,
+    choosablePlaylists,
     DEFAULT_AUTO_DOWNLOAD_SETTINGS,
     DEFAULT_FREE_FLOOR_BYTES,
     diffAutoDownloads,
     Difference,
     DownloadSource,
     fileHashesToDelete,
+    formatBytes,
     isUnheard,
+    latestMixes,
     mixWeekOf,
     normalizeSettings,
     PendingDifference,
     planReconcile,
+    planSizes,
+    sizeSourceFrom,
     wantedSongIds,
     wantsAnything,
 } from "@/app/tools/autoDownloads";
@@ -293,5 +299,128 @@ describe("fileHashesToDelete", () => {
     it("keeps a file another download still uses (files are named by hash)", () => {
         const removing = [{ songId: "a", fileHash: "h1" }, { songId: "b", fileHash: "h2" }];
         expect(fileHashesToDelete({ removing, keptFileHashes: new Set(["h2"]) })).toEqual(new Set(["h1"]));
+    });
+});
+
+// ShuffullApp#226, the Auto-download screen. Its numbers come from the same rules the reconciler runs, so what it says a
+// setting costs is what a run would download.
+describe("planSizes: what the screen shows", () => {
+    // Powers of two, so every sum names exactly which songs went into it.
+    const sizes = sizeSourceFrom(new Map([["loved", 1], ["audition-liked", 2], ["liked", 4], ["kept", 8], ["audition", 16]]));
+    const plan = (patch: Partial<AutoDownloadSettings>, more: { playlists?: CandidatePlaylist[]; downloaded?: [string, DownloadSource][]; blocked?: string[] } = {}) =>
+        planSizes({
+            settings: settings(patch),
+            songs: library,
+            playlists: more.playlists ?? [],
+            downloaded: new Map(more.downloaded ?? []),
+            blocked: new Set(more.blocked ?? []),
+            sizes,
+            nowMs: NOW,
+        });
+
+    it("tallies each ladder step on its own, whatever the extras", () => {
+        const { tiers } = plan({ tier: "loved", subscriptions: true, playlistIds: ["p"] });
+        expect(tiers.off).toEqual({ songs: 0, bytes: 0 });
+        expect(tiers.loved).toEqual({ songs: 1, bytes: 1 });
+        expect(tiers.liked).toEqual({ songs: 3, bytes: 7 });
+        expect(tiers.library).toEqual({ songs: 4, bytes: 15 });
+        expect(tiers.all).toEqual({ songs: 5, bytes: 31 });
+    });
+
+    it("counts a song once in the total, however many rules want it", () => {
+        const road = playlist("p", "Road trip", ["loved", "kept"], false);
+        const gym = playlist("q", "Gym", ["kept", "audition"], false);
+        const mix = playlist("m", "Discover Mix · Nov 23", ["loved", "audition"]);
+        const subs = playlist("s", "Subscriptions", ["audition", "kept"]);
+        const result = plan({ tier: "liked", mixWeeks: 1, subscriptions: true, playlistIds: ["p", "q"] }, { playlists: [road, gym, mix, subs] });
+        // loved, audition-liked, liked from the ladder; kept and audition from the extras, each once.
+        expect(result.total).toEqual({ songs: 5, bytes: 31 });
+    });
+
+    it("says what each extra adds on top of the ladder, leaving out songs the ladder already keeps", () => {
+        const road = playlist("p", "Road trip", ["loved", "liked", "kept"], false);
+        const mix = playlist("m", "Discover Mix · Nov 23", ["audition-liked", "audition"]);
+        const subs = playlist("s", "Subscriptions", ["loved"]);
+        const result = plan({ tier: "liked", mixWeeks: 1 }, { playlists: [road, mix, subs] });
+        expect(result.playlists).toEqual([{ playlistId: "p", name: "Road trip", adds: { songs: 1, bytes: 8 } }]);
+        expect(result.mixes).toEqual({ playlists: 1, adds: { songs: 1, bytes: 16 } });
+        // Shown even while off, so the switch can say what it would add: nothing, here.
+        expect(result.subscriptions).toEqual({ found: true, adds: { songs: 0, bytes: 0 } });
+    });
+
+    it("prices an extra against the ladder alone, not against the other extras", () => {
+        const road = playlist("p", "Road trip", ["kept"], false);
+        const gym = playlist("q", "Gym", ["kept"], false);
+        const result = plan({ tier: "loved", playlistIds: ["p", "q"] }, { playlists: [road, gym] });
+        // Each chip says what it alone would add; the total still counts kept once.
+        expect(result.playlists.map((x) => x.adds)).toEqual([{ songs: 1, bytes: 8 }, { songs: 1, bytes: 8 }]);
+        expect(result.total).toEqual({ songs: 2, bytes: 9 });
+    });
+
+    it("leaves out songs cancelled by hand everywhere, as the reconciler does", () => {
+        const road = playlist("p", "Road trip", ["kept", "audition"], false);
+        const result = plan({ tier: "liked", playlistIds: ["p"] }, { playlists: [road], blocked: ["liked", "kept"] });
+        expect(result.tiers.liked).toEqual({ songs: 2, bytes: 3 });
+        expect(result.playlists[0].adds).toEqual({ songs: 1, bytes: 16 });
+        expect(result.total).toEqual({ songs: 3, bytes: 19 });
+    });
+
+    it("downloads only what isn't here yet, and removes only auto downloads the plan dropped", () => {
+        const result = plan(
+            { tier: "liked" },
+            { downloaded: [["loved", "auto"], ["kept", "auto"], ["audition", "manual"]] },
+        );
+        expect(result.toDownload).toEqual({ songs: 2, bytes: 6 }); // audition-liked, liked
+        expect(result.toRemove).toEqual({ songs: 1, bytes: 8 }); // kept; the hand-picked audition stays
+        expect(result.savedNow).toEqual({ songs: 3, bytes: 25 });
+    });
+
+    it("plans nothing when everything is off", () => {
+        const result = plan({ tier: "off" }, { downloaded: [["loved", "auto"]] });
+        expect(result.total).toEqual({ songs: 0, bytes: 0 });
+        expect(result.toRemove).toEqual({ songs: 1, bytes: 1 });
+    });
+});
+
+describe("sizeSourceFrom", () => {
+    it("estimates a song the server didn't size at the average of the known ones", () => {
+        const source = sizeSourceFrom(new Map([["a", 100], ["b", 300]]));
+        expect(source.bytesFor("a")).toBe(100);
+        expect(source.bytesFor("new")).toBe(200);
+    });
+
+    it("falls back to the built-in average with no sizes at all", () => {
+        expect(sizeSourceFrom(new Map()).bytesFor("x")).toBe(AVERAGE_SONG_BYTES);
+    });
+});
+
+describe("the screen's playlist lists", () => {
+    const lists = [
+        playlist("d23", "Discover Mix · Nov 23", []),
+        playlist("d16", "Discover Mix · Nov 16", []),
+        playlist("r16", "New Release Mix · Nov 16", []),
+        playlist("s", "Subscriptions", []),
+        playlist("z", "Zen", [], false),
+        playlist("a", "Afternoon", [], false),
+        playlist("shared", "Discover Mix · Nov 23", [], false), // someone else's: a plain playlist
+    ];
+
+    it("offers as chips only plain playlists, by name", () => {
+        expect(choosablePlaylists(lists, NOW).map((x) => x.playlistId)).toEqual(["a", "shared", "z"]);
+    });
+
+    it("finds the latest weeks of mixes, newest first", () => {
+        expect(latestMixes(lists, 1, NOW).map((x) => x.playlistId)).toEqual(["d23"]);
+        expect(latestMixes(lists, 2, NOW).map((x) => x.playlistId)).toEqual(["d23", "d16", "r16"]);
+        expect(latestMixes(lists, 0, NOW)).toEqual([]);
+    });
+});
+
+describe("formatBytes", () => {
+    it("shows MB under a gigabyte, one decimal under ten, whole gigabytes after", () => {
+        expect(formatBytes(0)).toBe("0 MB");
+        expect(formatBytes(340 * 1024 ** 2)).toBe("340 MB");
+        expect(formatBytes(1.25 * 1024 ** 3)).toBe("1.3 GB");
+        expect(formatBytes(12.4 * 1024 ** 3)).toBe("12 GB");
     });
 });

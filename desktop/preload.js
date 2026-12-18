@@ -45,6 +45,8 @@ contextBridge.exposeInMainWorld("shuffull", {
         remove: (kind, fileName) => ipcRenderer.invoke("shuffull:media:delete", { kind, fileName }),
         /** Bytes free on the store's disk, or undefined when unreadable. For the auto-download floor. */
         freeBytes: () => ipcRenderer.invoke("shuffull:media:free-bytes"),
+        /** The size of that disk, or undefined when unreadable. For the Auto-download screen's storage bar. */
+        totalBytes: () => ipcRenderer.invoke("shuffull:media:total-bytes"),
         /** `callback({ kind, fileName, received, total })` as a download progresses. Returns an unsubscribe function. */
         onProgress: (callback) => {
             const listener = (_event, progress) => callback(progress);

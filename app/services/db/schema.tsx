@@ -358,11 +358,12 @@ export const downloadQueueTable = sqliteTable("download_queue", {
     source: text("source").$type<DownloadSource>().notNull().default("manual"),
 });
 
-// This device's auto-download rules for one account (ShuffullApp#225, shuffull-workspace#150). Local on purpose:
-// settings are per device and nothing syncs to the server. No row means the defaults, tier "off", so an install
-// changes nothing until the user opts in. A user decision, so a schema rebuild keeps it (db/recovery.ts).
+// This device's auto-download rules (ShuffullApp#225, shuffull-workspace#150): ONE row, id 1, whoever is signed in.
+// Settings are per device (ShuffullApp#226), so switching accounts keeps them, and nothing syncs to the server. No row
+// means the defaults, tier "off", so an install changes nothing until the user opts in. A user decision, so a schema
+// rebuild keeps it (db/recovery.ts).
 export const autoDownloadSettingsTable = sqliteTable("auto_download_settings", {
-    userId: text("user_id").primaryKey(),
+    id: integer("id").primaryKey().default(1),
     tier: text("tier").$type<AutoDownloadTier>().notNull().default("off"),
     mixWeeks: integer("mix_weeks").notNull().default(0),
     mixUnheardOnly: integer("mix_unheard_only", { mode: "boolean" }).notNull().default(false),
@@ -380,6 +381,24 @@ export const autoDownloadPendingTable = sqliteTable("auto_download_pending", {
     songId: text("song_id").primaryKey(),
     action: text("action").$type<PendingAction>().notNull(),
     firstSeenAt: integer("first_seen_at", { mode: "timestamp_ms" }).notNull(),
+});
+
+// Songs the user took out of the download queue by hand while the rules had queued them (ShuffullApp#226). The rules
+// skip these, so a cancel sticks instead of coming back 10 minutes later. Asking for the song by hand again (any manual
+// queue add) clears its row, and the Auto-download screen can clear them all. A user decision that lives only here, so a
+// schema rebuild keeps it (db/recovery.ts).
+export const autoDownloadBlockTable = sqliteTable("auto_download_blocks", {
+    songId: text("song_id").primaryKey(),
+    blockedAt: integer("blocked_at", { mode: "timestamp_ms" }).notNull(),
+});
+
+// What each library song's files weigh on the server (GET /api/v1/songs/sizes, Shuffull#151): audio plus album art.
+// A cache, refreshed now and then (services/downloader/songSizes.ts), for the free-space floor and the sizes on the
+// Auto-download screen. A song with no row is estimated.
+export const songSizeTable = sqliteTable("song_sizes", {
+    songId: text("song_id").primaryKey(),
+    audioBytes: integer("audio_bytes").notNull(),
+    artBytes: integer("art_bytes").notNull(),
 });
 
 // A saved Genre Jam. Synced per user (ShuffullApp#214): saves and deletes go through the outbox, and every sync replaces

@@ -11,6 +11,7 @@ import { createDiskReconciler, ListSongFiles } from "./reconcileDownloads";
 import { log } from "../../tools/log";
 import { DownloadSource } from "../../tools/autoDownloads";
 import { pickNextDownload } from "./pickNextDownload";
+import { withTransaction } from "../db/transaction";
 
 /**
  * What one fetch came back with, in the shape decideSongDownload reads. Undefined when there was no response at all
@@ -279,19 +280,37 @@ export class DownloadQueueRunner {
         void this.kick();
     }
 
+    /**
+     * The user took a song out of the queue. The auto-download rules won't queue it again (ShuffullApp#226) until the
+     * user asks for it by hand.
+     */
     public async removeFromQueue(songId: string) {
         if (this.adapter == undefined) {
             return;
         }
-        await DbQueries.removeFromDownloadQueue(this.db, songId);
+        await withTransaction(this.db, async (tx) => {
+            await DbQueries.blockAutoDownloads(tx, [songId]);
+            await DbQueries.removeFromDownloadQueue(tx, songId);
+        });
         await this.publishStatus();
     }
 
+    /** The user emptied the queue: like removeFromQueue for every row, so the rules don't fill it again. */
     public async clearQueue() {
         if (this.adapter == undefined) {
             return;
         }
-        await DbQueries.removeAllFromDownloadQueue(this.db);
+        await this.emptyQueue({ byHand: true });
+    }
+
+    // `byHand` false is an account switch emptying the library: not the user cancelling those songs, so nothing is blocked.
+    private async emptyQueue({ byHand }: { byHand: boolean }) {
+        await withTransaction(this.db, async (tx) => {
+            if (byHand) {
+                await DbQueries.blockAutoDownloads(tx, "queued");
+            }
+            await DbQueries.removeAllFromDownloadQueue(tx);
+        });
         // After the delete: an attempt that read the queue before it is stopped by the epoch, and one after finds it empty.
         this.queueEpoch++;
         const wake = this.wake;
@@ -312,7 +331,7 @@ export class DownloadQueueRunner {
         if (this.adapter == undefined) {
             return true;
         }
-        await this.clearQueue();
+        await this.emptyQueue({ byHand: false });
         if (this.landing === 0) {
             return true;
         }

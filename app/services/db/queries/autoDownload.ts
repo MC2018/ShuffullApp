@@ -1,12 +1,14 @@
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { GenericDb } from "../GenericDb";
 import {
+    autoDownloadBlockTable,
     autoDownloadPendingTable,
     autoDownloadSettingsTable,
     downloadedSongTable,
     downloadQueueTable,
     playlistSongTable,
     playlistTable,
+    songSizeTable,
     songTable,
     userSongTable,
 } from "../schema";
@@ -28,25 +30,94 @@ import { addToDownloadQueue } from "./downloadQueue";
 // Auto-downloads (ShuffullApp#225). The rules live in tools/autoDownloads.ts; these read what they need and write
 // back what they decide.
 
-/** This device's rules for the user. No row means the defaults: tier off, nothing wanted. */
-export async function getAutoDownloadSettings(db: GenericDb, userId: string): Promise<AutoDownloadSettings> {
-    const rows = await db.select().from(autoDownloadSettingsTable).where(eq(autoDownloadSettingsTable.userId, userId)).limit(1);
+// The rules are this device's, not an account's (ShuffullApp#226): one row, whoever is signed in.
+const DEVICE_ROW = 1;
+
+/** This device's rules. No row means the defaults: tier off, nothing wanted. */
+export async function getAutoDownloadSettings(db: GenericDb): Promise<AutoDownloadSettings> {
+    const rows = await db.select().from(autoDownloadSettingsTable).where(eq(autoDownloadSettingsTable.id, DEVICE_ROW)).limit(1);
     return normalizeSettings(rows[0]);
 }
 
-/** Changes some of the user's rules on this device, keeping the rest. Returns the rules as saved. */
-export async function saveAutoDownloadSettings(db: GenericDb, userId: string, changes: Partial<AutoDownloadSettings>): Promise<AutoDownloadSettings> {
+/** Changes some of this device's rules, keeping the rest. Returns the rules as saved. */
+export async function saveAutoDownloadSettings(db: GenericDb, changes: Partial<AutoDownloadSettings>): Promise<AutoDownloadSettings> {
     return withTransaction(db, async (tx) => {
-        const settings = normalizeSettings({ ...(await getAutoDownloadSettings(tx, userId)), ...changes });
-        await tx.insert(autoDownloadSettingsTable).values({ userId, ...settings })
-            .onConflictDoUpdate({ target: autoDownloadSettingsTable.userId, set: settings });
+        const settings = normalizeSettings({ ...(await getAutoDownloadSettings(tx)), ...changes });
+        await tx.insert(autoDownloadSettingsTable).values({ id: DEVICE_ROW, ...settings })
+            .onConflictDoUpdate({ target: autoDownloadSettingsTable.id, set: settings });
         return settings;
     });
 }
 
-/** The free-space floor for the account signed in on this device, or the default with none. */
-export async function getAutoDownloadFloorBytes(db: GenericDb, userId: string | undefined): Promise<number> {
-    return userId == undefined ? normalizeSettings(undefined).freeFloorBytes : (await getAutoDownloadSettings(db, userId)).freeFloorBytes;
+/** The free-space floor on this device. */
+export async function getAutoDownloadFloorBytes(db: GenericDb): Promise<number> {
+    return (await getAutoDownloadSettings(db)).freeFloorBytes;
+}
+
+// ── Hand cancels (ShuffullApp#226) ──────────────────────────────────────────────────────────────────────────────
+
+/**
+ * The user took these songs off the device by hand: out of the queue, or a download deleted. The rules won't download
+ * them again until the user asks for one by hand (addToDownloadQueue lifts it). Any source counts, not only `auto`: a
+ * hand-picked song the rules also want would otherwise come back as an auto download 10 minutes later. "queued" means
+ * every song in the queue (Clear); call it BEFORE the queue is emptied.
+ */
+export async function blockAutoDownloads(db: GenericDb, songIds: readonly string[] | "queued", nowMs = Date.now()): Promise<void> {
+    const ids = songIds === "queued"
+        ? (await db.select({ songId: downloadQueueTable.songId }).from(downloadQueueTable)).map((x) => x.songId)
+        : [...new Set(songIds)];
+    const blockedAt = new Date(nowMs);
+    for (const rowChunk of chunkRows(ids.map((songId) => ({ songId, blockedAt })))) {
+        await db.insert(autoDownloadBlockTable).values(rowChunk).onConflictDoNothing();
+    }
+}
+
+// Asking for a song by hand again lifts its block: see addToDownloadQueue and markDownloadsManual.
+
+/**
+ * The user deleted a downloaded song (ShuffullApp#226), whoever downloaded it: block it from the rules and drop its
+ * download and queue rows, in one transaction. The caller deletes the files after this commits.
+ */
+export async function deleteDownloadRowsByHand(db: GenericDb, songId: string, nowMs = Date.now()): Promise<void> {
+    await withTransaction(db, async (tx) => {
+        await blockAutoDownloads(tx, [songId], nowMs);
+        await tx.delete(downloadQueueTable).where(eq(downloadQueueTable.songId, songId));
+        await tx.delete(downloadedSongTable).where(eq(downloadedSongTable.songId, songId));
+    });
+}
+
+/** How many songs the user has cancelled by hand, which the rules won't download. */
+export async function countAutoDownloadBlocks(db: GenericDb): Promise<number> {
+    const rows = await db.select({ n: sql<number>`count(*)` }).from(autoDownloadBlockTable);
+    return Number(rows[0]?.n ?? 0);
+}
+
+/** Lets the rules download every song the user cancelled by hand. */
+export async function clearAutoDownloadBlocks(db: GenericDb): Promise<void> {
+    await db.delete(autoDownloadBlockTable);
+}
+
+export async function getAutoDownloadBlocks(db: GenericDb): Promise<Set<string>> {
+    const rows = await db.select({ songId: autoDownloadBlockTable.songId }).from(autoDownloadBlockTable);
+    return new Set(rows.map((x) => x.songId));
+}
+
+// ── Song sizes (ShuffullApp#226) ────────────────────────────────────────────────────────────────────────────────
+
+/** Replaces the size cache with the server's list. One transaction, so a reader never sees it half written. */
+export async function replaceSongSizes(db: GenericDb, sizes: readonly { songId: string; audioBytes: number; artBytes: number }[]): Promise<void> {
+    await withTransaction(db, async (tx) => {
+        await tx.delete(songSizeTable);
+        for (const rowChunk of chunkRows([...new Map(sizes.map((x) => [x.songId, x])).values()])) {
+            await tx.insert(songSizeTable).values(rowChunk);
+        }
+    });
+}
+
+/** Each cached song's audio plus album art, in bytes. */
+export async function getSongSizes(db: GenericDb): Promise<Map<string, number>> {
+    const rows = await db.select().from(songSizeTable);
+    return new Map(rows.map((x) => [x.songId, x.audioBytes + x.artBytes]));
 }
 
 /** Every song on this device, as the user sees it: like status, last play, and whether they hid it as a duplicate. */

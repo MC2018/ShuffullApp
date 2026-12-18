@@ -9,13 +9,18 @@ import { Song } from "@/app/services/db/models";
 import IconButton from "@/app/components/ui/IconButton";
 import { useTheme } from "@/app/theme";
 import { log } from "@/app/tools/log";
+import { showAlert } from "@/app/tools/dialog";
+import { MediaManager } from "@/app/services/media-manager";
+import { removeDownloadByHand } from "@/app/services/downloader/reconcileAutoDownloads";
 
 type DownloadState = "none" | "queued" | "downloaded";
 
 // Per-song download toggle. "downloaded" = the audio file exists locally; "queued" = a row is in the download
 // queue (checked in the DB, not just remembered from the tap, so reopening the song shows the truth).
 // Re-checked whenever the Downloader reports a change (queue size, in-flight song, or a completion), which
-// is how a "queued" here turns into "downloaded" without polling. Tapping a queued song un-queues it.
+// is how a "queued" here turns into "downloaded" without polling. Tapping a queued song un-queues it; tapping a
+// downloaded one offers to delete it (ShuffullApp#226). Either way the auto-download rules leave it alone afterwards,
+// until the user downloads it by hand again.
 export default function SongDownloadControl({ song }: { song: Song }) {
     const theme = useTheme();
     const db = useDb();
@@ -48,7 +53,41 @@ export default function SongDownloadControl({ song }: { song: Song }) {
         } else if (state === "queued") {
             setState("none");
             await downloader.removeFromQueue(song.songId);
+        } else {
+            confirmRemove();
         }
+    };
+
+    const inUse = () => showAlert("Song in use", "It's playing or up next. You can remove its download once it has played.");
+
+    const confirmRemove = () => {
+        if (MediaManager.protectedSongIds().has(song.songId)) {
+            inUse();
+            return;
+        }
+        showAlert("Remove download?", "Auto-download won't fetch this song again until you download it yourself.", [
+            { text: "Cancel", style: "cancel" },
+            {
+                text: "Remove",
+                style: "destructive",
+                onPress: () => {
+                    void (async () => {
+                        const result = await removeDownloadByHand({
+                            db,
+                            song,
+                            protectedIds: MediaManager.protectedSongIds(),
+                            deleteFiles: (x) => Downloader.deleteLocalSongFiles(x),
+                        });
+                        if (result === "in-use") {
+                            inUse();
+                            return;
+                        }
+                        setState("none");
+                        await downloader?.notifyQueueChanged();
+                    })().catch((e) => log.warn("downloader", "Removing the download failed.", e));
+                },
+            },
+        ]);
     };
 
     // Stay download-iconography throughout: muted = not saved (matches the adjacent like/add buttons),
@@ -56,7 +95,7 @@ export default function SongDownloadControl({ song }: { song: Song }) {
     const icon = state === "downloaded" ? "download" : "download-outline";
     const color =
         state === "downloaded" ? theme.color.positive : state === "queued" ? theme.color.accent : theme.color.textMuted;
-    const label = state === "downloaded" ? "Downloaded" : state === "queued" ? "Remove from download queue" : "Download song";
+    const label = state === "downloaded" ? "Remove download" : state === "queued" ? "Remove from download queue" : "Download song";
 
     return <IconButton name={icon} size={22} color={color} onPress={onPress} accessibilityLabel={label} />;
 }

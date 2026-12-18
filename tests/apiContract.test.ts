@@ -28,6 +28,7 @@ import {
     SaveGenreJamResponseSchema,
     SongDuplicateReportPageSchema,
     SongDuplicateReportSchema,
+    SongSizeSchema,
     SongListResponseSchema,
     SongRequestListSchema,
     SongRequestSchema,
@@ -655,5 +656,23 @@ describe("API contract: deleted songs (ShuffullApp#59)", () => {
         ]);
         expect(first.songs[0].deletedAt).toBeInstanceOf(Date);
         expect(first.songs[0].deletedAt.toISOString()).toBe("2026-10-02T08:00:00.000Z");
+    });
+});
+
+describe("API contract: song sizes (ShuffullApp#226)", () => {
+    it("GET /songs/sizes: every field read, art 0 when a song has none", async () => {
+        const raw = golden("songs-sizes") as object[];
+        for (const row of raw) {
+            expect(unsentFields(SongSizeSchema, row)).toEqual([]);
+        }
+
+        const { api, sent } = stubbedClient(raw);
+        const sizes = await api.songGetSizes();
+
+        expect([sent[0].method, sent[0].url]).toEqual(["get", "/api/v1/songs/sizes"]);
+        expect(sizes).toEqual([
+            { songId: "song-full", audioBytes: 3570000, artBytes: 41000 },
+            { songId: "song-sparse", audioBytes: 2000000, artBytes: 0 },
+        ]);
     });
 });

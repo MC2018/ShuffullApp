@@ -104,6 +104,6 @@ export class AutoDownloader {
 }
 
 /** Phones, and the desktop app. A plain browser has nowhere to keep a download. */
-function downloadsSupported(): boolean {
+export function downloadsSupported(): boolean {
     return Platform.OS !== "web" || desktopShell()?.media != undefined;
 }
