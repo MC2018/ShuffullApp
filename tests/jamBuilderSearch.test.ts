@@ -3,7 +3,7 @@ import Database from "better-sqlite3";
 import { drizzle } from "drizzle-orm/better-sqlite3";
 import type { GenericDb } from "@/app/services/db/GenericDb";
 import { escapeLike, getArtistsByIds, searchArtists } from "@/app/services/db/queries/artist";
-import { cycleChip, filterByName, visibleChips, type FilterItem } from "@/app/services/genre-jam/filterChips";
+import { cycleChip, filterByName, sectionNote, visibleChips, type FilterItem, type SectionNoteInput } from "@/app/services/genre-jam/filterChips";
 
 // The Jam Builder no longer loads every artist: it searches them (ShuffullApp#247). These pin the query's ranking,
 // limit, wildcard escaping and which artists count, plus the chip rules that keep picks visible during a search.
@@ -145,5 +145,35 @@ describe("Jam Builder chips", () => {
 
     it("a full catalog keeps a chip cycled back to none", () => {
         expect(cycleChip([item("Rock", "exclude")], { id: "Rock", name: "Rock" }, false)).toEqual([item("Rock")]);
+    });
+});
+
+describe("sectionNote", () => {
+    const base: SectionNoteInput = {
+        lookup: true, noun: "artists", query: "", picks: 0, matches: 0,
+        searching: false, more: false, failed: false, limit: 30,
+    };
+
+    it("asks for a name in an empty lookup with nothing picked", () => {
+        expect(sectionNote(base)).toBe("Type a name to find artists.");
+        expect(sectionNote({ ...base, picks: 2 })).toBeNull();
+        expect(sectionNote({ ...base, lookup: false, noun: "genres" })).toBeNull();
+    });
+
+    it("says nothing while the newest text is still searching", () => {
+        expect(sectionNote({ ...base, query: "ma", searching: true, matches: 0 })).toBeNull();
+    });
+
+    it("reports a failed search instead of an empty result", () => {
+        expect(sectionNote({ ...base, query: "ma", failed: true })).toBe("Search failed. Try again.");
+    });
+
+    it("names the query when nothing matches", () => {
+        expect(sectionNote({ ...base, lookup: false, noun: "genres", query: " jazz " })).toBe("No genres match “jazz”.");
+    });
+
+    it("says when the limit cut the list short", () => {
+        expect(sectionNote({ ...base, query: "a", matches: 30, more: true })).toBe("Showing the first 30. Type more to narrow it down.");
+        expect(sectionNote({ ...base, query: "a", matches: 12 })).toBeNull();
     });
 });

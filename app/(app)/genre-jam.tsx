@@ -12,7 +12,8 @@ import { GENRE_JAM_MAX_NAME_LENGTH, TagType } from "@/app/services/db/schema";
 import { GenreJam } from "@/app/services/db/models";
 import { WhitelistSetting } from "@/app/services/db/types";
 import { launchJam } from "@/app/services/genre-jam";
-import { FilterItem, FilterOption, FilterStatus, cycleChip, filterByName, nextStatus, visibleChips } from "@/app/services/genre-jam/filterChips";
+import { FilterItem, FilterOption, FilterStatus, cycleChip, filterByName, nextStatus, sectionNote, visibleChips } from "@/app/services/genre-jam/filterChips";
+import { useArtistSearch } from "@/app/services/genre-jam/useArtistSearch";
 import PlayerBar, { totalPlayerBarHeight } from "@/app/components/music-control/organisms/PlayerBar";
 import { Button, Card, Chip, Divider, IconButton, Screen, SectionHeader, Text, TextField } from "@/app/components/ui";
 import { useTheme } from "@/app/theme";
@@ -37,7 +38,6 @@ const CATEGORIES: { key: Category; label: string; jamKey: keyof WhitelistSetting
 // one letter already gives a useful list, and a single CJK character or a short name like "U2" is a real search.
 // Past this many, the list asks for more letters instead of growing.
 const ARTIST_RESULT_LIMIT = 30;
-const ARTIST_SEARCH_DEBOUNCE_MS = 150;
 
 const EMPTY_QUERIES: Record<Category, string> = { genres: "", artists: "", timePeriods: "", languages: "", playlists: "" };
 
@@ -73,8 +73,7 @@ export default function GenreJamEditor() {
         playlists: false,
     });
     const [queries, setQueries] = useState<Record<Category, string>>(EMPTY_QUERIES);
-    // The rows of the last finished artist search, for `query`. `more` is true when the limit cut the list short.
-    const [artistResults, setArtistResults] = useState<{ query: string; rows: FilterOption[]; more: boolean }>({ query: "", rows: [], more: false });
+    const artistSearch = useArtistSearch(db, userId, queries.artists, ARTIST_RESULT_LIMIT);
     const [heavinessEnabled, setHeavinessEnabled] = useState(false);
     const [heavinessStart, setHeavinessStart] = useState(4); // band start; band = [heavinessStart, heavinessStart + 2]
     const [jamName, setJamName] = useState("");
@@ -139,33 +138,6 @@ export default function GenreJamEditor() {
             }
         })().catch((e) => log.warn("genre-jam", "Loading the jam builder's options failed.", e));
     }, [db, userId, editingId]);
-
-    // Artist search: nothing is queried until something is typed, and only the newest query's rows are kept.
-    const artistQuery = queries.artists.trim();
-    useEffect(() => {
-        if (artistQuery === "") {
-            setArtistResults({ query: "", rows: [], more: false });
-            return;
-        }
-        let cancelled = false;
-        const timer = setTimeout(() => {
-            DbQueries.searchArtists(db, userId, artistQuery, ARTIST_RESULT_LIMIT + 1)
-                .then((rows) => {
-                    if (!cancelled) {
-                        setArtistResults({
-                            query: artistQuery,
-                            rows: rows.slice(0, ARTIST_RESULT_LIMIT).map((a) => ({ id: a.artistId, name: a.name })),
-                            more: rows.length > ARTIST_RESULT_LIMIT,
-                        });
-                    }
-                })
-                .catch((e) => log.warn("genre-jam", "Searching artists failed.", e));
-        }, ARTIST_SEARCH_DEBOUNCE_MS);
-        return () => {
-            cancelled = true;
-            clearTimeout(timer);
-        };
-    }, [db, userId, artistQuery]);
 
     const cycleItem = (cat: Category, chip: FilterOption, dropUnpicked: boolean) => {
         setItems((prev) => ({ ...prev, [cat]: cycleChip(prev[cat], chip, dropUnpicked) }));
@@ -252,18 +224,23 @@ export default function GenreJamEditor() {
         }
         const query = queries[cat.key].trim();
         const lookup = cat.search === "lookup";
-        // While a newer artist search runs, the previous results stay up so the chips don't flicker per keystroke.
-        const matches = lookup ? (query === "" ? [] : artistResults.rows) : filterByName(list, query);
-        const chips = visibleChips(list, matches);
-        const searching = lookup && query !== "" && artistResults.query !== query;
-        let note: string | null = null;
-        if (lookup && query === "") {
-            note = list.length ? null : "Type a name to find artists.";
-        } else if (query !== "" && !searching && matches.length === 0) {
-            note = `No ${cat.noun} match “${query}”.`;
-        } else if (lookup && query !== "" && artistResults.more) {
-            note = `Showing the first ${ARTIST_RESULT_LIMIT}. Type more to narrow it down.`;
+        let matches: FilterOption[] = filterByName(list, query);
+        if (lookup) {
+            // While a newer artist search runs, the previous results stay up so the chips don't flicker per keystroke.
+            matches = query === "" ? [] : artistSearch.rows;
         }
+        const chips = visibleChips(list, matches);
+        const note = sectionNote({
+            lookup,
+            noun: cat.noun,
+            query,
+            picks: list.length,
+            matches: matches.length,
+            searching: lookup && query !== "" && artistSearch.query !== query,
+            more: lookup && artistSearch.more,
+            failed: lookup && artistSearch.failed,
+            limit: ARTIST_RESULT_LIMIT,
+        });
         return (
             <>
                 <TextField

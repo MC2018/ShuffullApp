@@ -45,3 +45,35 @@ export function cycleChip(items: FilterItem[], chip: FilterOption, dropUnpicked:
     const cycled = items.map((i) => (i.id === chip.id ? { ...i, status: nextStatus(i.status) } : i));
     return dropUnpicked ? cycled.filter((i) => i.status !== "none") : cycled;
 }
+
+export interface SectionNoteInput {
+    // True for a section fed by search ("lookup"), false for one that filters a loaded list.
+    lookup: boolean;
+    noun: string;
+    query: string;
+    picks: number;
+    matches: number;
+    // A lookup whose newest text hasn't finished searching yet.
+    searching: boolean;
+    more: boolean;
+    failed: boolean;
+    limit: number;
+}
+
+// The hint under a searchable section's chips, or null for none.
+export function sectionNote(s: SectionNoteInput): string | null {
+    const query = s.query.trim();
+    if (query === "") {
+        return s.lookup && s.picks === 0 ? `Type a name to find ${s.noun}.` : null;
+    }
+    if (s.searching) {
+        return null;
+    }
+    if (s.failed) {
+        return "Search failed. Try again.";
+    }
+    if (s.matches === 0) {
+        return `No ${s.noun} match “${query}”.`;
+    }
+    return s.more ? `Showing the first ${s.limit}. Type more to narrow it down.` : null;
+}
