@@ -12,7 +12,7 @@ import { getGenreJams, saveGenreJam } from "@/app/services/db/queries/genreJam";
 import { getSongHidingReports } from "@/app/services/db/queries/duplicateReport";
 import { genreJamTable, songDuplicateReportTable } from "@/app/services/db/schema";
 import { getOpenListens, saveOpenListen } from "@/app/services/db/queries/listen";
-import { getAutoDownloadSettings, saveAutoDownloadSettings } from "@/app/services/db/queries/autoDownload";
+import { blockAutoDownloads, getAutoDownloadBlocks, getAutoDownloadSettings, saveAutoDownloadSettings } from "@/app/services/db/queries/autoDownload";
 import { getPlayNextIntents, savePlayNextIntent } from "@/app/services/db/queries/playNext";
 import { prepareDatabase, rebuildKeepingLocalData, restoreRescuedTables } from "@/app/services/db/recovery";
 import { RequestType } from "@/app/enums";
@@ -201,20 +201,39 @@ describe("a failed migration rebuilds the database and keeps the data only this 
         expect(rescued()).toEqual([]);
     });
 
-    // ShuffullApp#225: the auto-download rules are a user decision that lives only on this device. The pending
-    // differences aren't: losing them only restarts the 10-minute clocks.
-    it("this device's auto-download rules survive; their pending differences restart", async () => {
+    // ShuffullApp#225/#226: the auto-download rules and the songs cancelled by hand are user decisions that live only
+    // on this device. The pending differences aren't: losing them only restarts the 10-minute clocks.
+    it("this device's auto-download rules and hand cancels survive; their pending differences restart", async () => {
         const db = asDb(sqlite);
         await migrateLatest();
-        await saveAutoDownloadSettings(db, "u1", { tier: "liked", playlistIds: ["p1"], freeFloorBytes: 1024 });
+        await saveAutoDownloadSettings(db, { tier: "liked", playlistIds: ["p1"], freeFloorBytes: 1024 });
+        await blockAutoDownloads(db, ["s1", "s2"]);
         sqlite.exec("INSERT INTO auto_download_pending (song_id, action, first_seen_at) VALUES ('s1', 'add', 0)");
 
         const fresh = await rebuildKeepingLocalData(db, migrateLatest, deleteFile);
 
-        expect(await getAutoDownloadSettings(fresh, "u1")).toEqual({
+        expect(await getAutoDownloadSettings(fresh)).toEqual({
             tier: "liked", mixWeeks: 0, mixUnheardOnly: false, subscriptions: false, playlistIds: ["p1"], freeFloorBytes: 1024,
         });
+        expect(await getAutoDownloadBlocks(fresh)).toEqual(new Set(["s1", "s2"]));
         expect(sqlite.prepare("SELECT count(*) AS n FROM auto_download_pending").get()).toEqual({ n: 0 });
+    });
+
+    // ShuffullApp#226: a table rescued from a build where the rules were one row per account restores as this device's
+    // one row, the newest (no sign-in survives a rebuild to pick by, so this is migration 0040's fallback).
+    it("a rescued per-account rules table restores as the device's one row", async () => {
+        const db = asDb(sqlite);
+        migrateTo(migrationsUpTo("0039_auto_downloads"));
+        sqlite.exec("INSERT INTO auto_download_settings (user_id, tier, free_floor_bytes) VALUES ('u1', 'loved', 1024), ('u2', 'all', 2048)");
+        // Fails at 0040 for some other reason, so the device goes through the rebuild with the old table rescued.
+        sqlite.exec("CREATE TABLE `auto_download_blocks` (`song_id` text PRIMARY KEY NOT NULL, `blocked_at` integer NOT NULL)");
+
+        await expect(migrateLatest()).rejects.toThrow(/auto_download_blocks/);
+        const fresh = await rebuildKeepingLocalData(db, migrateLatest, deleteFile);
+
+        expect(sqlite.prepare("SELECT count(*) AS n FROM auto_download_settings").get()).toEqual({ n: 1 });
+        expect((await getAutoDownloadSettings(fresh)).tier).toBe("all");
+        expect(rescued()).toEqual([]);
     });
 
     it("a stale on-device schema that fails to migrate is rebuilt with its queued Keep", async () => {
@@ -359,6 +378,61 @@ describe("upgrading a released install (on 0036) to listen device ids (ShuffullA
     });
 });
 
+// ShuffullApp#226: the rules were one row per account (0039) and are one row per device from 0040 on. The migration
+// carries the rules over rather than resetting the device to Off.
+describe("upgrading auto-download rules from per account to per device (0040)", () => {
+    const signIn = (userId: string, expiration: number) =>
+        sqlite.prepare("INSERT INTO local_session_data (user_id, actively_download, token, expiration) VALUES (?, 1, 't', ?)")
+            .run(userId, expiration);
+
+    it("one account's rules become the device's", async () => {
+        const db = asDb(sqlite);
+        migrateTo(migrationsUpTo("0039_auto_downloads"));
+        sqlite.exec(`INSERT INTO auto_download_settings (user_id, tier, mix_weeks, mix_unheard_only, subscriptions, playlist_ids, free_floor_bytes)
+                     VALUES ('u1', 'library', 2, 1, 1, '["p1"]', 1024)`);
+
+        await migrateLatest();
+
+        expect(await getAutoDownloadSettings(db)).toEqual({
+            tier: "library", mixWeeks: 2, mixUnheardOnly: true, subscriptions: true, playlistIds: ["p1"], freeFloorBytes: 1024,
+        });
+    });
+
+    it("with several accounts' rules, keeps the rules of the account signed in last", async () => {
+        const db = asDb(sqlite);
+        migrateTo(migrationsUpTo("0039_auto_downloads"));
+        sqlite.exec("INSERT INTO auto_download_settings (user_id, tier) VALUES ('u1', 'loved'), ('u2', 'all'), ('u3', 'liked')");
+        signIn("u2", 2_000);
+        signIn("u1", 1_000); // an older sign-in, still on file
+
+        await migrateLatest();
+
+        expect(sqlite.prepare("SELECT count(*) AS n FROM auto_download_settings").get()).toEqual({ n: 1 });
+        expect((await getAutoDownloadSettings(db)).tier).toBe("all");
+    });
+
+    it("with no sign-in on file, keeps the newest row", async () => {
+        const db = asDb(sqlite);
+        migrateTo(migrationsUpTo("0039_auto_downloads"));
+        sqlite.exec("INSERT INTO auto_download_settings (user_id, tier) VALUES ('u1', 'loved'), ('u2', 'liked')");
+
+        await migrateLatest();
+
+        expect((await getAutoDownloadSettings(db)).tier).toBe("liked");
+    });
+
+    it("with no rules at all, the device starts Off", async () => {
+        const db = asDb(sqlite);
+        migrateTo(migrationsUpTo("0039_auto_downloads"));
+        signIn("u1", 1_000);
+
+        await migrateLatest();
+
+        expect((await getAutoDownloadSettings(db)).tier).toBe("off");
+        expect(sqlite.prepare("SELECT count(*) AS n FROM auto_download_settings").get()).toEqual({ n: 0 });
+    });
+});
+
 describe("the preserved rows are never only in memory", () => {
     it("if the rebuild dies before restoring, the rows are still in the file, and the next start restores them", async () => {
         const db = asDb(sqlite);
@@ -367,7 +441,7 @@ describe("the preserved rows are never only in memory", () => {
 
         await expect(rebuildKeepingLocalData(db, async () => { throw new Error("killed mid-migration"); }, deleteFile))
             .rejects.toThrow("killed mid-migration");
-        expect(rescued()).toHaveLength(6); // requests, plus dead_letter_requests, listens, play_next_intents, song_duplicate_reports and auto_download_settings (all empty)
+        expect(rescued()).toHaveLength(7); // requests, plus dead_letter_requests, listens, play_next_intents, song_duplicate_reports, auto_download_settings and auto_download_blocks (all empty)
 
         // Next launch: the provider migrates (now it works) and restores whatever is rescued.
         const next = restart();

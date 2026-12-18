@@ -15,5 +15,5 @@ songs screen reads (ShuffullApp#59). `devices-checkin.json` and `devices-checkin
 check-in's response and the body the app sends; `listens-request.json` carries the same device id (ShuffullApp#58).
 `song-merges.json`, `songs-merge.json` and `songs-merge-request.json` are the song-merge feed and the curator's merge
 (MC2018/Shuffull#142). Nothing parses them yet: ShuffullApp#220 applies the feed and ShuffullApp#221 adds the merge.
-`songs-sizes.json` is the per-song download size list for the auto-download settings (MC2018/Shuffull#150).
-Nothing parses it yet: ShuffullApp#226 adds the client and schema, and should add a golden test for it then.
+`songs-sizes.json` is the per-song download size list the Auto-download screen and the free-space floor read
+(MC2018/Shuffull#150, ShuffullApp#226).

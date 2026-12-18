@@ -20,6 +20,9 @@ import { log } from "../../tools/log";
  *                         nowhere else: its outbox row survives, but the pull can't restore a report the server
  *                         hasn't heard, so without its row the song would play again until the POST lands.
  *   auto_download_settings  this device's auto-download rules (ShuffullApp#225). Local only: the server never has them.
+ *                         One row per device since ShuffullApp#226; a table rescued from before then holds one per
+ *                         account, and the newest of those is restored (SINGLE_ROW_TABLES).
+ *   auto_download_blocks  songs the user cancelled by hand, which the rules must not download again (ShuffullApp#226).
  * Deleting the database file used to take the first two with it, and the genre jams (ShuffullApp#92). Genre jams sync
  * now (ShuffullApp#214): the server holds every sent one and the outbox every unsent one, so a rebuild drops them and
  * the next sync brings them back.
@@ -34,7 +37,17 @@ import { log } from "../../tools/log";
  * older schema than the code. Only columns both sides have are copied; a column the new table added takes its default.
  * A preserved table whose column a migration renames needs that rename mapped here, or its values are dropped.
  */
-const PRESERVED_TABLES = ["requests", "dead_letter_requests", "listens", "play_next_intents", "song_duplicate_reports", "auto_download_settings"];
+const PRESERVED_TABLES = [
+    "requests", "dead_letter_requests", "listens", "play_next_intents", "song_duplicate_reports", "auto_download_settings",
+    "auto_download_blocks",
+];
+// Tables that hold one row, by their key column and its one value. Every rescued row is written under that key, since
+// an older row may lack it (auto_download_settings was one row per account before ShuffullApp#226): the newest row is
+// restored, the same fallback migration 0040 uses, and the rest are dropped rather than refused on every start.
+const SINGLE_ROW_TABLES = new Map<string, { column: string; value: number }>([["auto_download_settings", { column: "id", value: 1 }]]);
+// The rescued row's rowid, under a name no table uses. A bare `rowid` in a table keyed INTEGER PRIMARY KEY comes back
+// named after that key (`id`), and the row could then not be found to delete.
+const RESCUE_ROWID = "__rescue_rowid";
 const RESCUE_PREFIX = "__rescued_";
 
 export interface RescueRestore {
@@ -91,11 +104,11 @@ async function setAside(db: GenericDb): Promise<void> {
     });
 }
 
-// A rescued outbox row (raw column values, plus its rowid) back in the shape the request queries take. Columns the
+// A rescued outbox row (raw column values, plus its rowid as RESCUE_ROWID) back in the shape the request queries take. Columns the
 // current schema no longer has are kept under their old names, so the dead letter holds everything the row did.
 function toRequest(row: Record<string, unknown>): Request {
     const request: Record<string, unknown> = {};
-    const known = new Set<string>(["rowid"]);
+    const known = new Set<string>([RESCUE_ROWID]);
     for (const [key, column] of Object.entries(getTableColumns(requestTable))) {
         const raw = row[column.name];
         request[key] = raw == null ? null : column.mapFromDriverValue(raw);
@@ -142,12 +155,17 @@ export async function restoreRescuedTables(db: GenericDb): Promise<RescueRestore
                 throw new Error(`there is no ${target} table to restore into`);
             }
 
-            const select = sql`SELECT rowid, ${sql.join(columns.map((c) => sql.identifier(c)), sql`, `)} FROM ${sql.identifier(rescue)}`;
-            const rows = namedRows<Record<string, unknown>>((await db.all(select)) as unknown[], ["rowid", ...columns]);
+            const single = SINGLE_ROW_TABLES.get(target);
+            const select = sql`SELECT rowid AS ${sql.identifier(RESCUE_ROWID)}, ${sql.join(columns.map((c) => sql.identifier(c)), sql`, `)}
+                FROM ${sql.identifier(rescue)}${single ? sql` ORDER BY rowid DESC` : sql``}`;
+            const rows = namedRows<Record<string, unknown>>((await db.all(select)) as unknown[], [RESCUE_ROWID, ...columns]);
+            // The key goes in as the table's one value, whether or not the rescued table had it.
+            const insertColumns = single ? [...shared.filter((c) => c != single.column), single.column] : shared;
+            const valueOf = (row: Record<string, unknown>, column: string) => (single?.column == column ? single.value : row[column]);
 
             await withTransaction(db, async (tx) => {
                 const deleteRescued = (row: Record<string, unknown>) =>
-                    tx.run(sql`DELETE FROM ${sql.identifier(rescue)} WHERE rowid = ${row.rowid}`);
+                    tx.run(sql`DELETE FROM ${sql.identifier(rescue)} WHERE rowid = ${row[RESCUE_ROWID]}`);
 
                 for (const row of rows) {
                     let rowError: unknown;
@@ -155,12 +173,12 @@ export async function restoreRescuedTables(db: GenericDb): Promise<RescueRestore
                     await tx.run(sql`SAVEPOINT restore_row`);
                     try {
                         await tx.run(sql`INSERT INTO ${sql.identifier(target)} (${sql.join(
-                            shared.map((c) => sql.identifier(c)),
+                            insertColumns.map((c) => sql.identifier(c)),
                             sql`, `,
                         )}) VALUES (${sql.join(
-                            shared.map((c) => sql`${row[c]}`),
+                            insertColumns.map((c) => sql`${valueOf(row, c)}`),
                             sql`, `,
-                        )})`);
+                        )})${single ? sql` ON CONFLICT DO NOTHING` : sql``}`);
                         await deleteRescued(row);
                         await tx.run(sql`RELEASE restore_row`);
                         restored++;

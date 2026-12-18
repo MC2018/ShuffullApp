@@ -1,11 +1,11 @@
 import { generateId } from "@/app/tools/pure";
 import { GenericDb } from "../GenericDb";
-import { artistTable, downloadedSongTable, downloadQueueTable, songArtistTable, songTable } from "../schema";
-import { and, eq, desc, asc, count, notInArray, sql } from "drizzle-orm";
+import { artistTable, autoDownloadBlockTable, downloadedSongTable, downloadQueueTable, songArtistTable, songTable } from "../schema";
+import { and, eq, desc, asc, count, inArray, notInArray, sql } from "drizzle-orm";
 import { DownloadQueue } from "../models";
 import { DownloadPriority, SongDetails } from "../types";
 import { DownloadSource } from "@/app/tools/autoDownloads";
-import { chunkRows } from "./_chunk";
+import { chunkIds, chunkRows } from "./_chunk";
 
 /**
  * Queues songs. A hand-picked (`manual`, the default) add of a song the auto-download rules already queued takes it
@@ -25,6 +25,11 @@ export async function addToDownloadQueue(db: GenericDb, songIds: string[], prior
         source,
     }));
 
+    // Asking for a song by hand lifts an earlier hand cancel of its auto download (ShuffullApp#226).
+    if (source === "manual") {
+        await unblockAutoDownloads(db, songIds);
+    }
+
     for (const rowChunk of chunkRows(rows)) {
         const insert = db.insert(downloadQueueTable).values(rowChunk);
         if (source === "manual") {
@@ -35,6 +40,13 @@ export async function addToDownloadQueue(db: GenericDb, songIds: string[], prior
         } else {
             await insert.onConflictDoNothing();
         }
+    }
+}
+
+/** The user asked for these songs by hand: the auto-download rules may download them again (ShuffullApp#226). */
+export async function unblockAutoDownloads(db: GenericDb, songIds: readonly string[]): Promise<void> {
+    for (const idChunk of chunkIds([...songIds])) {
+        await db.delete(autoDownloadBlockTable).where(inArray(autoDownloadBlockTable.songId, idChunk));
     }
 }
 

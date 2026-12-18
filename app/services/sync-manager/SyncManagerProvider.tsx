@@ -9,7 +9,8 @@ import { useServerReachability } from "../connectivity/serverReachability";
 import { reconcilePlayNext, startPlayNext } from "../song-requests/playNext";
 import { checkInDeviceOnReconnect, startDeviceCheckIn } from "../device";
 import { SyncManager } from "./SyncManager";
-import { AutoDownloader } from "../downloader/autoDownloader";
+import { AutoDownloader, downloadsSupported } from "../downloader/autoDownloader";
+import { loadSongSizes, refreshSongSizes } from "../downloader/songSizes";
 
 interface SyncManagerProviderProps {
     userId: string;
@@ -29,6 +30,12 @@ export default function SyncManagerProvider({ userId }: SyncManagerProviderProps
         // Auto-downloads (ShuffullApp#225) run for the signed-in user on their own timer and after every sync.
         const autoDownloader = AutoDownloader.shared(db);
         autoDownloader.start(userId);
+        // Real song sizes for the free-space floor and the Auto-download screen (ShuffullApp#226): the cached ones now,
+        // then a fresh list, refreshed every few hours after a sync.
+        const sizesWanted = downloadsSupported();
+        if (sizesWanted) {
+            void loadSongSizes(db).then(() => refreshSongSizes(db, api, userId));
+        }
         // Play-next intents queue their song once a sync brings it down (ShuffullApp#108).
         const stopPlayNext = startPlayNext(db, api, userId);
         // Tells the server this install is open: now (a start signed in, or a login) and on each foreground
@@ -39,6 +46,9 @@ export default function SyncManagerProvider({ userId }: SyncManagerProviderProps
             () => {
                 void reconcilePlayNext({ readRequests: true });
                 autoDownloader.runAfterSync();
+                if (sizesWanted) {
+                    void refreshSongSizes(db, api, userId);
+                }
             });
         setSyncManager(instance);
         const reachability = useServerReachability.getState();

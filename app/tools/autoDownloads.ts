@@ -93,7 +93,10 @@ export interface CandidateSong {
 export interface CandidatePlaylist {
     playlistId: string;
     name: string;
+    /** The user's own audition playlist (a shared one never counts). */
     isExploratory: boolean;
+    /** The user's own playlist, not one shared with them. */
+    isOwn: boolean;
     songIds: string[];
 }
 
@@ -105,9 +108,19 @@ export interface CandidatePlaylist {
  */
 export const SUBSCRIPTIONS_PLAYLIST_NAME = "Subscriptions";
 
+/**
+ * The user's own Subscriptions playlist, audition flag or not: the server sets that flag only when a playlist is
+ * created, so a Subscriptions playlist made before audition imports existed (2026-07) stays unflagged for good. Prod's
+ * was unflagged on a device copy synced in 2026-10.
+ */
+export function isSubscriptionsPlaylist(playlist: CandidatePlaylist): boolean {
+    return playlist.isOwn && playlist.name === SUBSCRIPTIONS_PLAYLIST_NAME;
+}
+
 // "Discover Mix · Nov 23" / "New Release Mix · Nov 23": the funnel's weekly cohort playlists (YtmMixes.CohortPlaylistName,
 // "{base} · {MMM d}", the UTC Monday of the week, no year).
-const MIX_NAME = /^(.+) · ([A-Z][a-z]{2}) (\d{1,2})$/;
+// Older mixes are named "Discover Mix · week of Aug 10" (seen on a device in 2026-10); newer ones "Discover Mix · Aug 24".
+const MIX_NAME = /^(.+) · (?:week of )?([A-Z][a-z]{2}) (\d{1,2})$/;
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 // A mix is named for the Monday that starts its week, so its date is never far ahead of now. A date further ahead
 // than this belongs to last year.
@@ -205,21 +218,16 @@ export function wantedSongIds(input: {
     };
 
     if (settings.mixWeeks > 0) {
-        const mixes = playlists
-            .filter((x) => x.isExploratory)
-            .map((x) => ({ playlist: x, week: mixWeekOf(x.name, nowMs) }))
-            .filter((x): x is { playlist: CandidatePlaylist; week: number } => x.week != undefined);
-        const latestWeeks = new Set([...new Set(mixes.map((x) => x.week))].sort((a, b) => b - a).slice(0, settings.mixWeeks));
         const keep = settings.mixUnheardOnly
             ? (song: CandidateSong) => isUnheard(song) || matchesTier(song, "library")
             : undefined;
-        for (const mix of mixes.filter((x) => latestWeeks.has(x.week))) {
-            addPlaylist(mix.playlist, keep);
+        for (const mix of latestMixes(playlists, settings.mixWeeks, nowMs)) {
+            addPlaylist(mix, keep);
         }
     }
 
     if (settings.subscriptions) {
-        for (const playlist of playlists.filter((x) => x.isExploratory && x.name === SUBSCRIPTIONS_PLAYLIST_NAME)) {
+        for (const playlist of playlists.filter(isSubscriptionsPlaylist)) {
             addPlaylist(playlist);
         }
     }
@@ -236,6 +244,20 @@ export function wantedSongIds(input: {
         .filter((song) => song.likeStatus !== LikeStatus.Dislike && !song.hidden)
         .sort((a, b) => rankOf(a) - rankOf(b) || (a.songId < b.songId ? -1 : a.songId > b.songId ? 1 : 0))
         .map((x) => x.songId);
+}
+
+/**
+ * What a run actually fetches: the wanted songs minus the ones the user cancelled by hand (ShuffullApp#226), so a
+ * cancel sticks. Shared by the reconciler and the screen's sizes, so the two can't disagree.
+ */
+export function wantedUnblockedSongIds(input: {
+    settings: AutoDownloadSettings;
+    songs: readonly CandidateSong[];
+    playlists: readonly CandidatePlaylist[];
+    blocked: ReadonlySet<string>;
+    nowMs: number;
+}): string[] {
+    return wantsAnything(input.settings) ? wantedSongIds(input).filter((x) => !input.blocked.has(x)) : [];
 }
 
 // ── The difference, and the delay ────────────────────────────────────────────────────────────────────────────────
@@ -378,8 +400,8 @@ export function autoDownloadFits(input: { freeBytes: number | undefined; songByt
 }
 
 /**
- * How big a song is, for the floor. The average for now; the settings screen (ShuffullApp#226) swaps in the real
- * sizes once the API serves them (Shuffull#150) by calling `setSongSizeSource`.
+ * How big a song is, for the floor and the Auto-download screen. The average until the server's sizes are cached;
+ * services/downloader/songSizes.ts then swaps them in (ShuffullApp#226) through `setSongSizeSource`.
  */
 export interface SongSizeSource {
     bytesFor(songId: string): number;
@@ -398,4 +420,130 @@ export function setSongSizeSource(source: SongSizeSource): void {
 
 export function getSongSizeSource(): SongSizeSource {
     return songSizeSource;
+}
+
+/**
+ * Sizes from the server's list (audio plus art, by song id). A song missing from it (new since the last fetch, or its
+ * file missing on the server) is estimated at the average of the known ones, or AVERAGE_SONG_BYTES with none known.
+ */
+export function sizeSourceFrom(sizes: ReadonlyMap<string, number>): SongSizeSource {
+    let sum = 0;
+    for (const bytes of sizes.values()) {
+        sum += bytes;
+    }
+    const fallback = sizes.size > 0 ? Math.round(sum / sizes.size) : AVERAGE_SONG_BYTES;
+    return { bytesFor: (songId) => sizes.get(songId) ?? fallback };
+}
+
+// ── What the Auto-download screen shows (ShuffullApp#226) ──────────────────────────────────────────────────────────
+
+export interface SizeTally {
+    songs: number;
+    bytes: number;
+}
+
+export interface AutoDownloadPlanSizes {
+    /** Each ladder step on its own, no extras: what picking it would keep. */
+    tiers: Record<AutoDownloadTier, SizeTally>;
+    /** The audition mixes of the latest `mixWeeks` weeks: how many playlists, and what they add on top of the ladder. */
+    mixes: { playlists: number; adds: SizeTally };
+    /** The Subscriptions playlist, if this device has it, and what it adds on top of the ladder. */
+    subscriptions: { found: boolean; adds: SizeTally };
+    /** The playlists the user can pick, each with what it adds on top of the ladder. */
+    playlists: { playlistId: string; name: string; adds: SizeTally }[];
+    /** The whole plan, each song counted once. */
+    total: SizeTally;
+    /** Wanted and not on this device yet: what the plan still has to download. */
+    toDownload: SizeTally;
+    /** Auto downloads the plan no longer wants: what it will remove. */
+    toRemove: SizeTally;
+    /** Everything downloaded now, by hand or by the rules. */
+    savedNow: SizeTally;
+}
+
+/** Playlists the user can pick to keep offline: not a weekly mix, not Subscriptions (each has its own row). */
+export function choosablePlaylists(playlists: readonly CandidatePlaylist[], nowMs: number): CandidatePlaylist[] {
+    return playlists
+        .filter((x) => !isSubscriptionsPlaylist(x) && !(x.isExploratory && mixWeekOf(x.name, nowMs) != undefined))
+        .sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/** The latest `weeks` weeks of audition mixes, newest first. */
+export function latestMixes(playlists: readonly CandidatePlaylist[], weeks: number, nowMs: number): CandidatePlaylist[] {
+    const mixes = playlists
+        .filter((x) => x.isExploratory)
+        .map((x) => ({ playlist: x, week: mixWeekOf(x.name, nowMs) }))
+        .filter((x): x is { playlist: CandidatePlaylist; week: number } => x.week != undefined);
+    const latest = new Set([...new Set(mixes.map((x) => x.week))].sort((a, b) => b - a).slice(0, Math.max(0, weeks)));
+    return mixes.filter((x) => latest.has(x.week)).sort((a, b) => b.week - a.week).map((x) => x.playlist);
+}
+
+/**
+ * The numbers on the Auto-download screen, from the same rules the reconciler runs, so a size shown is the size a
+ * run would download. `blocked` (songs cancelled by hand) count nowhere, as the reconciler skips them.
+ */
+export function planSizes(input: {
+    settings: AutoDownloadSettings;
+    songs: readonly CandidateSong[];
+    playlists: readonly CandidatePlaylist[];
+    downloaded: ReadonlyMap<string, DownloadSource>;
+    blocked: ReadonlySet<string>;
+    sizes: SongSizeSource;
+    nowMs: number;
+}): AutoDownloadPlanSizes {
+    const { settings, songs, playlists, downloaded, blocked, sizes, nowMs } = input;
+    const none: AutoDownloadSettings = { ...settings, tier: "off", mixWeeks: 0, subscriptions: false, playlistIds: [] };
+    const wanted = (rules: AutoDownloadSettings) => wantedUnblockedSongIds({ settings: rules, songs, playlists, blocked, nowMs });
+    const tally = (ids: Iterable<string>): SizeTally => {
+        let count = 0;
+        let bytes = 0;
+        for (const songId of ids) {
+            count++;
+            bytes += sizes.bytesFor(songId);
+        }
+        return { songs: count, bytes };
+    };
+
+    const tiers = Object.fromEntries(AUTO_DOWNLOAD_TIERS.map((tier) => [tier, tally(wanted({ ...none, tier }))])) as Record<AutoDownloadTier, SizeTally>;
+    const ladder = new Set(wanted({ ...none, tier: settings.tier }));
+    const addsTo = (rules: AutoDownloadSettings) => tally(wanted({ ...rules, tier: "off" }).filter((x) => !ladder.has(x)));
+
+    const all = wanted(settings);
+    const allSet = new Set(all);
+    const removing: string[] = [];
+    for (const [songId, source] of downloaded) {
+        if (source === "auto" && !allSet.has(songId)) {
+            removing.push(songId);
+        }
+    }
+
+    return {
+        tiers,
+        mixes: { playlists: latestMixes(playlists, settings.mixWeeks, nowMs).length, adds: addsTo({ ...none, mixWeeks: settings.mixWeeks }) },
+        subscriptions: {
+            found: playlists.some(isSubscriptionsPlaylist),
+            adds: addsTo({ ...none, subscriptions: true }),
+        },
+        playlists: choosablePlaylists(playlists, nowMs).map((x) => ({
+            playlistId: x.playlistId,
+            name: x.name,
+            adds: addsTo({ ...none, playlistIds: [x.playlistId] }),
+        })),
+        total: tally(all),
+        toDownload: tally(all.filter((x) => !downloaded.has(x))),
+        toRemove: tally(removing),
+        savedNow: tally(downloaded.keys()),
+    };
+}
+
+/** "1.2 GB", "340 MB", "0 MB": the sizes the screen shows. */
+export function formatBytes(bytes: number): string {
+    const gb = bytes / 1024 ** 3;
+    if (gb >= 10) {
+        return `${Math.round(gb)} GB`;
+    }
+    if (gb >= 1) {
+        return `${gb.toFixed(1)} GB`;
+    }
+    return `${Math.round(bytes / 1024 ** 2)} MB`;
 }

@@ -1,5 +1,5 @@
 import axios, { AxiosHeaders, AxiosInstance } from "axios";
-import { AuthenticateResponse, AuthenticateResponseSchema, Capabilities, CapabilitiesSchema, ChangedSongKeysSchema, ChangedSongPageSchema, CreatePlaylistResponseSchema, CreateSongRequestPayload, DeletedSongsPage, DeletedSongsPageSchema, DeviceCheckInBody, FeedCursor, GenreJam, GenreJamListResponseSchema, KeepResponse, KeepResponseSchema, ListenStatsResponse, ListenStatsResponseSchema, Playlist, PlaylistListResponseSchema, Recap, RecapSchema, RecordListensResponse, RecordListensResponseSchema, ReportDuplicatesResponse, ReportDuplicatesResponseSchema, RetagResponse, RetagResponseSchema, RetagStaleResponse, RetagStaleResponseSchema, SongDuplicateReportKeysSchema, SongDuplicateReportPageSchema, SongListResponseSchema, SongRequest, SongRequestListSchema, SongRequestSchema, SongRequestSearchResponseSchema, SongRequestSearchResult, SongRetagWireItem, Tag, TagListResponseSchema, UserDevice, UserDeviceSchema, UserResponseSchema, UserSongKeysSchema, UserSongPageSchema } from "./models";
+import { AuthenticateResponse, AuthenticateResponseSchema, Capabilities, CapabilitiesSchema, ChangedSongKeysSchema, ChangedSongPageSchema, CreatePlaylistResponseSchema, CreateSongRequestPayload, DeletedSongsPage, DeletedSongsPageSchema, DeviceCheckInBody, FeedCursor, GenreJam, GenreJamListResponseSchema, KeepResponse, KeepResponseSchema, ListenStatsResponse, ListenStatsResponseSchema, Playlist, PlaylistListResponseSchema, Recap, RecapSchema, RecordListensResponse, RecordListensResponseSchema, ReportDuplicatesResponse, ReportDuplicatesResponseSchema, RetagResponse, RetagResponseSchema, RetagStaleResponse, RetagStaleResponseSchema, SongDuplicateReportKeysSchema, SongDuplicateReportPageSchema, SongListResponseSchema, SongRequest, SongRequestListSchema, SongRequestSchema, SongRequestSearchResponseSchema, SongRequestSearchResult, SongRetagWireItem, SongSize, SongSizesResponseSchema, Tag, TagListResponseSchema, UserDevice, UserDeviceSchema, UserResponseSchema, UserSongKeysSchema, UserSongPageSchema } from "./models";
 import { ApiStatusFailureError } from "./errors";
 import { RecordListenPayload, ReportDuplicatePayload, SaveGenreJamPayload, UpdateSongLastPlayedRequest, UpdateSongMetadataPayload } from "../db/models";
 import { log } from "../../tools/log";
@@ -88,6 +88,12 @@ export class ApiClient {
         return this.request("get", "/api/v1/songs/deleted", {
             params: before != null ? { before } : undefined, timeout: BULK_TIMEOUT_MS, schema: DeletedSongsPageSchema
         });
+    }
+
+    // Any user: what each song in their library weighs on disk (ShuffullApp#226). An API from before Shuffull#151 answers
+    // 404; the app then estimates every song at the average size (services/downloader/songSizes.ts).
+    public async songGetSizes(): Promise<SongSize[]> {
+        return this.request("get", "/api/v1/songs/sizes", { timeout: BULK_TIMEOUT_MS, schema: SongSizesResponseSchema });
     }
 
     // Any user: their most recent song requests (the API's last 50), newest first.

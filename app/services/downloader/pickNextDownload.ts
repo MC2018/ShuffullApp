@@ -1,7 +1,6 @@
 import { GenericDb } from "../db/GenericDb";
 import { DownloadQueue } from "../db/models";
 import { getFromDownloadQueue } from "../db/queries/downloadQueue";
-import { getActiveLocalSessionData } from "../db/queries/localSessionData";
 import { getAutoDownloadFloorBytes } from "../db/queries/autoDownload";
 import { autoDownloadFits, getSongSizeSource } from "../../tools/autoDownloads";
 import { log } from "../../tools/log";
@@ -27,8 +26,7 @@ export async function pickNextDownload(
         return { row: head, lowSpace: false };
     }
 
-    const session = await getActiveLocalSessionData(db);
-    const floorBytes = await getAutoDownloadFloorBytes(db, session?.userId);
+    const floorBytes = await getAutoDownloadFloorBytes(db);
     let free: number | undefined;
     try {
         free = await freeBytes();

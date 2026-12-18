@@ -41,6 +41,7 @@ import m0036 from './0036_song_duplicate_reports.sql';
 import m0037 from './0037_add_play_next_intents.sql';
 import m0038 from './0038_add_listen_device_id.sql';
 import m0039 from './0039_auto_downloads.sql';
+import m0040 from './0040_device_auto_download_settings.sql';
 
   export default {
     journal,
@@ -84,7 +85,8 @@ m0035,
 m0036,
 m0037,
 m0038,
-m0039
+m0039,
+m0040
     }
   }
   

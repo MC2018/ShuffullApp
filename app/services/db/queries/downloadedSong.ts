@@ -5,6 +5,7 @@ import { withTransaction } from "../transaction";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { DownloadSource } from "@/app/tools/autoDownloads";
 import { chunkIds, chunkRows } from "./_chunk";
+import { unblockAutoDownloads } from "./downloadQueue";
 
 // Idempotent: downloaded_songs has no unique constraint on song_id, and more than one path records a song (the
 // download itself, a file found already on disk, the disk reconcile - ShuffullApp#56), so a second call must not add
@@ -65,6 +66,8 @@ export async function recordQueuedDownload(db: GenericDb, songId: string, fallba
 // The user asked for these songs by hand, and some are already downloaded by the auto-download rules: they are the
 // user's now, and the rules will never remove them.
 export async function markDownloadsManual(db: GenericDb, songIds: string[]): Promise<void> {
+    // A hand-picked download also lifts an earlier hand cancel (ShuffullApp#226).
+    await unblockAutoDownloads(db, songIds);
     for (const idChunk of chunkIds(songIds)) {
         await db.update(downloadedSongTable).set({ source: "manual" })
             .where(and(inArray(downloadedSongTable.songId, idChunk), eq(downloadedSongTable.source, "auto")));

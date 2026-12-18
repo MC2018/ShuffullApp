@@ -25,6 +25,8 @@ export interface DesktopMediaStore {
      * before then; automatic downloads then wait, since the free-space floor can't be checked.
      */
     freeBytes?: () => Promise<number | undefined>;
+    /** The size of that disk, or undefined when unreadable (ShuffullApp#226). Absent in a desktop shell built before then. */
+    totalBytes?: () => Promise<number | undefined>;
     onProgress: (callback: (progress: { kind: MediaKind; fileName: string; received: number; total: number }) => void) => () => void;
 }
 

@@ -14,6 +14,7 @@ import { useDownloader } from "@/app/services/downloader/DownloaderProvider";
 import { useDownloadStatus } from "@/app/services/downloader/downloadStatus";
 import { IconButton, ListRow, Screen, SectionHeader, Text, TextField } from "@/app/components/ui";
 import { useTheme } from "@/app/theme";
+import { Ionicons } from "@expo/vector-icons";
 import { showAlert } from "@/app/tools/dialog";
 import { log } from "@/app/tools/log";
 
@@ -77,7 +78,7 @@ export default function LocalDownloadsScreen() {
     };
 
     const confirmClearQueue = () => {
-        showAlert("Clear queue", `Remove all ${status.queuedCount} queued songs? Nothing already saved is affected.`, [
+        showAlert("Clear queue", `Remove all ${status.queuedCount} queued songs? Nothing already saved is affected. Auto-download won't queue these songs again unless you download them yourself (or allow it on the Auto-download screen).`, [
             { text: "Cancel", style: "cancel" },
             { text: "Clear", style: "destructive", onPress: () => downloader?.clearQueue() },
         ]);
@@ -92,6 +93,12 @@ export default function LocalDownloadsScreen() {
                 Downloads
             </Text>
             <DownloadStatusCard />
+            <ListRow
+                title="Auto-download"
+                subtitle="Keep songs offline by rule, with the space each choice takes."
+                onPress={() => router.push("/auto-download")}
+                right={<Ionicons name="chevron-forward" size={18} color={theme.color.textFaint} />}
+            />
 
             {status.queuedCount > 0 ? (
                 <>

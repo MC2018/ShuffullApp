@@ -277,11 +277,21 @@ async function deleteMedia(root, kind, fileName) {
  * Resolves undefined when nothing can be read; the floor then holds automatic downloads back.
  */
 async function freeBytes(root) {
+    const stats = await diskStats(root);
+    return stats == undefined ? undefined : Number(stats.bavail) * Number(stats.bsize);
+}
+
+/** The size of the disk that holds the store, for the Auto-download screen's storage bar (ShuffullApp#226). */
+async function totalBytes(root) {
+    const stats = await diskStats(root);
+    return stats == undefined ? undefined : Number(stats.blocks) * Number(stats.bsize);
+}
+
+async function diskStats(root) {
     let dir = path.resolve(root);
     for (;;) {
         try {
-            const stats = await fsp.statfs(dir);
-            return Number(stats.bavail) * Number(stats.bsize);
+            return await fsp.statfs(dir);
         } catch {
             const parent = path.dirname(dir);
             if (parent === dir) {
@@ -355,6 +365,7 @@ module.exports = {
     listMedia,
     deleteMedia,
     freeBytes,
+    totalBytes,
     clearTemp,
     createPrefetchStore,
 };

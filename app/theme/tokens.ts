@@ -14,6 +14,7 @@ export const palette = {
     inkMuted: "#a59a9c",
     inkFaint: "#6b6063",
     sage: "#6f9e7e",
+    amber: "#d6a35c",
     neutralFill: "#2a2326",
     white: "#ffffff",
     black: "#000000",
@@ -35,6 +36,8 @@ export const color = {
     accentWash: "rgba(194,91,84,0.10)",
     onAccent: palette.white,
     positive: palette.sage,
+    /** A caution that isn't an error: a plan that would break the free-space floor. */
+    warn: palette.amber,
     neutralFill: palette.neutralFill,
     /** Dims the screen behind a dialog. */
     scrim: "rgba(0,0,0,0.55)",
