@@ -14,7 +14,13 @@ import { WhitelistSetting } from "@/app/services/db/types";
 import { launchJam } from "@/app/services/genre-jam";
 import { FilterItem, FilterOption, FilterStatus, cycleChip, filterByName, nextStatus, sectionNote, visibleChips } from "@/app/services/genre-jam/filterChips";
 import { useArtistSearch } from "@/app/services/genre-jam/useArtistSearch";
-import { languageNote, switchLanguageMode, tapLanguage } from "@/app/services/genre-jam/languageChips";
+import {
+    EMPTY_SWITCH_MEMO,
+    forgetSwitch,
+    languageNote,
+    switchLanguageMode,
+    tapLanguage,
+} from "@/app/services/genre-jam/languageChips";
 import PlayerBar, { totalPlayerBarHeight } from "@/app/components/music-control/organisms/PlayerBar";
 import { Button, Card, Chip, Divider, IconButton, Screen, SectionHeader, Text, TextField } from "@/app/components/ui";
 import { useTheme } from "@/app/theme";
@@ -65,6 +71,7 @@ export default function GenreJamEditor() {
     });
     const [languages, setLanguages] = useState<FilterItem[]>([]);
     const [languagesOnly, setLanguagesOnly] = useState(false);
+    const [switchMemo, setSwitchMemo] = useState(EMPTY_SWITCH_MEMO);
     const [moods, setMoods] = useState<FilterItem[]>([]);
     const [themes, setThemes] = useState<FilterItem[]>([]);
     const [expanded, setExpanded] = useState<Record<Category, boolean>>({
@@ -156,8 +163,14 @@ export default function GenreJamEditor() {
         if (only === languagesOnly) {
             return;
         }
+        const next = switchLanguageMode(languages, only, switchMemo);
         setLanguagesOnly(only);
-        setLanguages((prev) => switchLanguageMode(prev, only));
+        setLanguages(next.items);
+        setSwitchMemo(next.memo);
+    };
+    const tapLanguageChip = (id: string) => {
+        setLanguages((prev) => tapLanguage(prev, id, languagesOnly));
+        setSwitchMemo((prev) => forgetSwitch(prev, id));
     };
     const toggleExpanded = (cat: Category) => setExpanded((prev) => ({ ...prev, [cat]: !prev[cat] }));
 
@@ -316,7 +329,7 @@ export default function GenreJamEditor() {
                                     key={l.id}
                                     label={l.name}
                                     state={l.status === "include" ? "selected" : l.status === "exclude" ? "excluded" : "idle"}
-                                    onPress={() => setLanguages((prev) => tapLanguage(prev, l.id, languagesOnly))}
+                                    onPress={() => tapLanguageChip(l.id)}
                                 />
                             ))}
                         </View>

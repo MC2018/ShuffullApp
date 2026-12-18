@@ -1,6 +1,13 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
+import { GenreJam } from "@/app/services/db/models";
 import { FilterItem } from "@/app/services/genre-jam/filterChips";
-import { languageNote, switchLanguageMode, tapLanguage } from "@/app/services/genre-jam/languageChips";
+import {
+    EMPTY_SWITCH_MEMO,
+    forgetSwitch,
+    languageNote,
+    switchLanguageMode,
+    tapLanguage,
+} from "@/app/services/genre-jam/languageChips";
 
 /** ShuffullApp#249: the Jam Builder's Languages section and its Any / Only switch. */
 const langs = (en: FilterItem["status"], ja: FilterItem["status"], inst: FilterItem["status"] = "none"): FilterItem[] => [
@@ -11,12 +18,36 @@ const langs = (en: FilterItem["status"], ja: FilterItem["status"], inst: FilterI
 
 describe("switching the Languages section between Any and Only", () => {
     it("to Only: Instrumental is picked for you, picks stay, and excludes are dropped", () => {
-        expect(switchLanguageMode(langs("include", "exclude"), true)).toEqual(langs("include", "none", "include"));
+        expect(switchLanguageMode(langs("include", "exclude"), true, EMPTY_SWITCH_MEMO).items).toEqual(
+            langs("include", "none", "include"),
+        );
     });
 
-    it("back to Any: picks stay exactly as they were", () => {
-        const only = langs("include", "none", "none");
-        expect(switchLanguageMode(only, false)).toEqual(only);
+    it("to Only and straight back: the jam is as it was, not instrumentals only", () => {
+        for (const before of [langs("none", "none"), langs("include", "exclude"), langs("none", "exclude", "exclude")]) {
+            const only = switchLanguageMode(before, true, EMPTY_SWITCH_MEMO);
+            expect(switchLanguageMode(only.items, false, only.memo).items).toEqual(before);
+        }
+    });
+
+    it("back to Any: an Instrumental the user had picked themselves stays picked", () => {
+        const before = langs("include", "none", "include");
+        const only = switchLanguageMode(before, true, EMPTY_SWITCH_MEMO);
+        expect(switchLanguageMode(only.items, false, only.memo).items).toEqual(before);
+    });
+
+    it("back to Any: a chip tapped while in Only stays as the user left it", () => {
+        const only = switchLanguageMode(langs("include", "exclude"), true, EMPTY_SWITCH_MEMO);
+        // Tap Instrumental off and on again, and pick Japanese: both are now the user's choices.
+        let items = tapLanguage(tapLanguage(only.items, "inst", true), "inst", true);
+        items = tapLanguage(items, "ja", true);
+        const memo = forgetSwitch(forgetSwitch(only.memo, "inst"), "ja");
+        expect(switchLanguageMode(items, false, memo).items).toEqual(langs("include", "include", "include"));
+    });
+
+    it("back to Any from a jam saved in Only mode: picks stay exactly as they were", () => {
+        const saved = langs("include", "none", "include");
+        expect(switchLanguageMode(saved, false, EMPTY_SWITCH_MEMO).items).toEqual(saved);
     });
 });
 
@@ -41,5 +72,20 @@ describe("the caption under the section", () => {
 
     it("spells out that mixed and untagged songs are skipped once a language is picked", () => {
         expect(languageNote(langs("include", "none"), true)).toMatch(/Mixed songs .* no language tag are skipped/);
+    });
+});
+
+describe("the jam card summary", () => {
+    it("names an Only jam's languages, and says nothing about an Any jam's", async () => {
+        vi.doMock("expo-router", () => ({ router: { push: () => {} } }));
+        vi.doMock("@/app/services/media-manager", () => ({ MediaManager: {} }));
+        const { jamSummary } = await import("@/app/services/genre-jam");
+        const jam = (languagesOnly: boolean, languageIds: string[]) =>
+            ({ whitelists: { languageIds }, languagesOnly }) as unknown as GenreJam;
+
+        expect(jamSummary(jam(true, ["en", "inst"]))).toBe("only 2 languages");
+        expect(jamSummary(jam(true, ["en"]))).toBe("only 1 language");
+        expect(jamSummary(jam(false, ["en", "inst"]))).toBe("Tap to play");
+        expect(jamSummary(jam(true, []))).toBe("Tap to play");
     });
 });
