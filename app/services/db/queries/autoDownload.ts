@@ -151,6 +151,7 @@ export async function getAutoDownloadPlaylists(db: GenericDb, userId: string): P
         name: x.name,
         // Mixes and Subscriptions are the user's own audition playlists; a shared one is never taken for either.
         isExploratory: x.isExploratory && x.userId === userId,
+        isOwn: x.userId === userId,
         songIds: songsByPlaylist.get(x.playlistId) ?? [],
     }));
 }

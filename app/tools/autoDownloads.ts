@@ -93,7 +93,10 @@ export interface CandidateSong {
 export interface CandidatePlaylist {
     playlistId: string;
     name: string;
+    /** The user's own audition playlist (a shared one never counts). */
     isExploratory: boolean;
+    /** The user's own playlist, not one shared with them. */
+    isOwn: boolean;
     songIds: string[];
 }
 
@@ -104,6 +107,15 @@ export interface CandidatePlaylist {
  * setting is ever renamed, this extra quietly matches nothing; it never matches the wrong songs.
  */
 export const SUBSCRIPTIONS_PLAYLIST_NAME = "Subscriptions";
+
+/**
+ * The user's own Subscriptions playlist, audition flag or not: the server sets that flag only when a playlist is
+ * created, so a Subscriptions playlist made before audition imports existed (2026-07) stays unflagged for good. Prod's
+ * was unflagged on a device copy synced in 2026-10.
+ */
+export function isSubscriptionsPlaylist(playlist: CandidatePlaylist): boolean {
+    return playlist.isOwn && playlist.name === SUBSCRIPTIONS_PLAYLIST_NAME;
+}
 
 // "Discover Mix · Nov 23" / "New Release Mix · Nov 23": the funnel's weekly cohort playlists (YtmMixes.CohortPlaylistName,
 // "{base} · {MMM d}", the UTC Monday of the week, no year).
@@ -215,7 +227,7 @@ export function wantedSongIds(input: {
     }
 
     if (settings.subscriptions) {
-        for (const playlist of playlists.filter((x) => x.isExploratory && x.name === SUBSCRIPTIONS_PLAYLIST_NAME)) {
+        for (const playlist of playlists.filter(isSubscriptionsPlaylist)) {
             addPlaylist(playlist);
         }
     }
@@ -452,7 +464,7 @@ export interface AutoDownloadPlanSizes {
 /** Playlists the user can pick to keep offline: not a weekly mix, not Subscriptions (each has its own row). */
 export function choosablePlaylists(playlists: readonly CandidatePlaylist[], nowMs: number): CandidatePlaylist[] {
     return playlists
-        .filter((x) => !(x.isExploratory && (x.name === SUBSCRIPTIONS_PLAYLIST_NAME || mixWeekOf(x.name, nowMs) != undefined)))
+        .filter((x) => !isSubscriptionsPlaylist(x) && !(x.isExploratory && mixWeekOf(x.name, nowMs) != undefined))
         .sort((a, b) => a.name.localeCompare(b.name));
 }
 
@@ -509,7 +521,7 @@ export function planSizes(input: {
         tiers,
         mixes: { playlists: latestMixes(playlists, settings.mixWeeks, nowMs).length, adds: addsTo({ ...none, mixWeeks: settings.mixWeeks }) },
         subscriptions: {
-            found: playlists.some((x) => x.isExploratory && x.name === SUBSCRIPTIONS_PLAYLIST_NAME),
+            found: playlists.some(isSubscriptionsPlaylist),
             adds: addsTo({ ...none, subscriptions: true }),
         },
         playlists: choosablePlaylists(playlists, nowMs).map((x) => ({

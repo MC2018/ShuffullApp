@@ -44,8 +44,8 @@ function settings(patch: Partial<AutoDownloadSettings>): AutoDownloadSettings {
     return { ...DEFAULT_AUTO_DOWNLOAD_SETTINGS, ...patch };
 }
 
-function playlist(playlistId: string, name: string, songIds: string[], isExploratory = true): CandidatePlaylist {
-    return { playlistId, name, isExploratory, songIds };
+function playlist(playlistId: string, name: string, songIds: string[], isExploratory = true, isOwn = isExploratory): CandidatePlaylist {
+    return { playlistId, name, isExploratory, isOwn, songIds };
 }
 
 const library = [
@@ -102,11 +102,17 @@ describe("wantedSongIds", () => {
         expect(wanted({ playlistIds: [] }, [chosen])).toEqual([]);
     });
 
-    it("adds Subscriptions only when asked, and only the user's own audition playlist of that name", () => {
+    it("adds Subscriptions only when asked, and only the user's own playlist of that name", () => {
         const subs = playlist("s", "Subscriptions", ["audition"]);
-        const lookalike = playlist("x", "Subscriptions", ["kept"], false);
-        expect(wanted({ subscriptions: true }, [subs, lookalike])).toEqual(["audition"]);
+        const shared = playlist("x", "Subscriptions", ["kept"], false, false);
+        expect(wanted({ subscriptions: true }, [subs, shared])).toEqual(["audition"]);
         expect(wanted({ subscriptions: false }, [subs])).toEqual([]);
+    });
+
+    it("finds a Subscriptions playlist made before audition imports, which the server never flagged", () => {
+        const unflagged = playlist("s", "Subscriptions", ["kept"], false, true);
+        expect(wanted({ subscriptions: true }, [unflagged])).toEqual(["kept"]);
+        expect(choosablePlaylists([unflagged], NOW)).toEqual([]);
     });
 
     it("keeps the latest N weeks of mixes, counting weeks, not playlists", () => {
