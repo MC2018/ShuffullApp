@@ -107,7 +107,8 @@ export const SUBSCRIPTIONS_PLAYLIST_NAME = "Subscriptions";
 
 // "Discover Mix · Nov 23" / "New Release Mix · Nov 23": the funnel's weekly cohort playlists (YtmMixes.CohortPlaylistName,
 // "{base} · {MMM d}", the UTC Monday of the week, no year).
-const MIX_NAME = /^(.+) · ([A-Z][a-z]{2}) (\d{1,2})$/;
+// Older mixes are named "Discover Mix · week of Aug 10" (seen on a device in 2026-10); newer ones "Discover Mix · Aug 24".
+const MIX_NAME = /^(.+) · (?:week of )?([A-Z][a-z]{2}) (\d{1,2})$/;
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 // A mix is named for the Monday that starts its week, so its date is never far ahead of now. A date further ahead
 // than this belongs to last year.

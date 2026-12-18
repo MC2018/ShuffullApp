@@ -143,6 +143,11 @@ describe("mixWeekOf", () => {
         expect(mixWeekOf("Discover Mix · Nov 40", NOW)).toBeUndefined();
     });
 
+    it("also reads the older '{base} · week of {MMM d}' names, so those mixes aren't offered as playlist chips", () => {
+        expect(mixWeekOf("Discover Mix · week of Nov 9", NOW)).toBe(Date.UTC(2026, 10, 9));
+        expect(mixWeekOf("Discover Mix · week of", NOW)).toBeUndefined();
+    });
+
     it("puts a December mix in last year once January comes", () => {
         const jan = Date.UTC(2027, 0, 6);
         expect(mixWeekOf("Discover Mix · Dec 28", jan)).toBe(Date.UTC(2026, 11, 28));

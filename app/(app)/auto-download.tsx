@@ -371,8 +371,9 @@ function StorageCard(props: {
             </View>
             {breaksFloor ? (
                 <Text variant="caption" color="warn">
-                    This plan would leave less than the {formatBytes(floorBytes)} you keep free. Auto-downloads stop there, best
-                    songs first, so some won&apos;t download.
+                    {addsBytes > 0
+                        ? `This plan would leave less than the ${formatBytes(floorBytes)} you keep free. Auto-downloads stop there, best songs first, so some won't download.`
+                        : `Less than the ${formatBytes(floorBytes)} you keep free is free now. Auto-downloads wait until there's room.`}
                 </Text>
             ) : null}
         </Card>
