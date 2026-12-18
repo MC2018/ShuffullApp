@@ -156,6 +156,7 @@ export class ApiClient {
             blacklists: jam.blacklists,
             heavinessMin: jam.heavinessMin,
             heavinessMax: jam.heavinessMax,
+            languagesOnly: jam.languagesOnly ?? false,
         };
         await this.request("put", `/api/v1/genre-jams/${encodeURIComponent(jam.genreJamId)}`, { body, note: "save" });
     }

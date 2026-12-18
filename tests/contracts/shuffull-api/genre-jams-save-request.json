@@ -38,5 +38,6 @@
     "themeIds": []
   },
   "heavinessMin": 6,
-  "heavinessMax": 10
+  "heavinessMax": 10,
+  "languagesOnly": true
 }

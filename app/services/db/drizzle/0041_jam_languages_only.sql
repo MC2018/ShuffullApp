@@ -1,0 +1,1 @@
+ALTER TABLE `genre_jam` ADD `languages_only` integer DEFAULT false NOT NULL;

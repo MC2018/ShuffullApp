@@ -54,6 +54,11 @@ function makeDb(): { db: GenericDb; sqlite: Database.Database } {
             song_id TEXT NOT NULL,
             tag_id TEXT NOT NULL
         );
+        CREATE TABLE tags (
+            tag_id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            type INTEGER NOT NULL
+        );
         CREATE TABLE downloaded_songs (
             downloaded_song_id TEXT PRIMARY KEY,
             song_id TEXT NOT NULL
@@ -350,6 +355,62 @@ describe("scoped next-song pool", () => {
 
             const pool = await getFilteredSong(db, USER, filters);
             expect(pool.map((x) => x.songId)).toEqual(["x1"]);
+        });
+    });
+    /**
+     * "Only these languages" (ShuffullApp#249): the whitelisted languages are the only ones a song may carry. The
+     * point is a jam like "English only" that keeps out an English + Japanese song, which plain include still plays.
+     */
+    describe("only these languages", () => {
+        // Tag type 2 = Language, 0 = Genre. s1..s3 from makeDb carry no tags at all.
+        beforeEach(() => {
+            sqlite.exec(`
+                INSERT INTO tags (tag_id, name, type) VALUES
+                    ('en','English',2), ('ja','Japanese',2), ('inst','Instrumental',2), ('rock','Rock',0);
+                INSERT INTO songs (song_id, file_extension, file_hash, name) VALUES
+                    ('l-en','mp3','hl1','English'),
+                    ('l-mix','mp3','hl2','English and Japanese'),
+                    ('l-ja','mp3','hl3','Japanese'),
+                    ('l-inst','mp3','hl4','Instrumental'),
+                    ('l-en-rock','mp3','hl5','English, tagged Rock too');
+                INSERT INTO song_tags (song_tag_id, song_id, tag_id) VALUES
+                    ('t1','l-en','en'),
+                    ('t2','l-mix','en'), ('t3','l-mix','ja'),
+                    ('t4','l-ja','ja'),
+                    ('t5','l-inst','inst'),
+                    ('t6','l-en-rock','en'), ('t7','l-en-rock','rock')`);
+        });
+
+        const languageFilters = (ids: string[], only: boolean) => {
+            const filters = new SongFilters();
+            filters.whitelists.languageIds = ids;
+            filters.languagesOnly = only;
+            return filters;
+        };
+        const poolOf = async (filters: SongFilters) => (await getFilteredSong(db, USER, filters)).map((x) => x.songId).sort();
+
+        it("English only keeps out a song that is also Japanese, and untagged songs; other tag types don't count", async () => {
+            expect(await poolOf(languageFilters(["en"], true))).toEqual(["l-en", "l-en-rock"]);
+        });
+
+        it("with Instrumental picked too, instrumental songs play alongside English ones", async () => {
+            expect(await poolOf(languageFilters(["en", "inst"], true))).toEqual(["l-en", "l-en-rock", "l-inst"]);
+        });
+
+        it("Any mode is unchanged: one included language is enough", async () => {
+            expect(await poolOf(languageFilters(["en"], false))).toEqual(["l-en", "l-en-rock", "l-mix"]);
+        });
+
+        it("a language tagged after the jam was saved stays out, with nothing to exclude it by name", async () => {
+            sqlite.exec(`
+                INSERT INTO tags (tag_id, name, type) VALUES ('ko','Korean',2);
+                INSERT INTO song_tags (song_tag_id, song_id, tag_id) VALUES ('t8','l-en-rock','ko')`);
+
+            expect(await poolOf(languageFilters(["en"], true))).toEqual(["l-en"]);
+        });
+
+        it("Only with no language picked filters nothing", async () => {
+            expect(await poolOf(languageFilters([], true))).toEqual(await poolOf(new SongFilters()));
         });
     });
 });

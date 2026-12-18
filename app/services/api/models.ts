@@ -174,6 +174,8 @@ export const GenreJamSchema = z.object({
     blacklists: GenreJamFiltersSchema,
     heavinessMin: z.number().nullable(),
     heavinessMax: z.number().nullable(),
+    // An API from before Shuffull#160 doesn't send it; that reads as "any of these languages".
+    languagesOnly: z.boolean().nullish().transform((x) => x ?? false),
     version: z.coerce.date(),
 });
 export type GenreJam = z.infer<typeof GenreJamSchema>;

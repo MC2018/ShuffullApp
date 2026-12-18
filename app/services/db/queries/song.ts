@@ -1,7 +1,7 @@
 import { SongFilters } from "@/app/types/SongFilters";
 import { GenericDb } from "../GenericDb";
 import { Song, UpdateSongMetadataPayload } from "../models";
-import { artistTable, downloadedSongTable, downloadQueueTable, playlistSongTable, recentlyPlayedSongTable, songArtistTable, songTable, songTagTable, tagTable, userSongTable } from "../schema";
+import { artistTable, downloadedSongTable, downloadQueueTable, playlistSongTable, recentlyPlayedSongTable, songArtistTable, songTable, songTagTable, tagTable, TagType, userSongTable } from "../schema";
 import { and, eq, inArray, sql, asc, or, count } from "drizzle-orm";
 import { SongDetails } from "../types";
 // Import the dependency-free helper directly (not via @/app/tools, which re-exports React-Native-bound utils)
@@ -41,6 +41,7 @@ export async function getFilteredSong(db: GenericDb, userId: string, songFilters
     const blacklistMoods = JSON.stringify(songFilters.blacklists.moodIds ?? []);
     const whitelistThemes = JSON.stringify(songFilters.whitelists.themeIds ?? []);
     const blacklistThemes = JSON.stringify(songFilters.blacklists.themeIds ?? []);
+    const languagesOnly = songFilters.languagesOnly ?? false;
     const whitelistsEmpty = !songFilters.hasAnyWhitelistFilter();
     const blacklistsEmpty = !songFilters.hasAnyBlacklistFilter();
 
@@ -113,6 +114,19 @@ export async function getFilteredSong(db: GenericDb, userId: string, songFilters
                         FROM song_tags st
                         WHERE st.song_id = s.song_id
                         AND st.tag_id IN (
+                            SELECT value FROM json_each(${whitelistLanguages})
+                        )
+                    ))
+                    -- "Only these languages": on top of having one of them, the song carries no OTHER language tag.
+                    -- Checked against every language tag rather than a list of excluded ones, so a language that first
+                    -- appears after the jam was saved stays out too.
+                    AND (${languagesOnly ? 1 : 0} = 0 OR ${whitelistLanguages} = '[]' OR NOT EXISTS (
+                        SELECT 1
+                        FROM song_tags st
+                        JOIN tags t ON t.tag_id = st.tag_id
+                        WHERE st.song_id = s.song_id
+                        AND t.type = ${TagType.Language}
+                        AND st.tag_id NOT IN (
                             SELECT value FROM json_each(${whitelistLanguages})
                         )
                     ))
