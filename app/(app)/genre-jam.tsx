@@ -12,30 +12,34 @@ import { GENRE_JAM_MAX_NAME_LENGTH, TagType } from "@/app/services/db/schema";
 import { GenreJam } from "@/app/services/db/models";
 import { WhitelistSetting } from "@/app/services/db/types";
 import { launchJam } from "@/app/services/genre-jam";
+import { FilterItem, FilterOption, FilterStatus, cycleChip, filterByName, nextStatus, visibleChips } from "@/app/services/genre-jam/filterChips";
 import PlayerBar, { totalPlayerBarHeight } from "@/app/components/music-control/organisms/PlayerBar";
 import { Button, Card, Chip, Divider, IconButton, Screen, SectionHeader, Text, TextField } from "@/app/components/ui";
 import { useTheme } from "@/app/theme";
 import { log } from "@/app/tools/log";
 
-type FilterStatus = "none" | "include" | "exclude";
 type Category = "genres" | "artists" | "timePeriods" | "languages" | "playlists";
-interface FilterItem {
-    id: string;
-    name: string;
-    status: FilterStatus;
-}
 
-const CATEGORIES: { key: Category; label: string; jamKey: keyof WhitelistSetting }[] = [
-    { key: "genres", label: "Genres", jamKey: "genreIds" },
-    { key: "artists", label: "Artists", jamKey: "artistIds" },
-    { key: "timePeriods", label: "Decades", jamKey: "timePeriodIds" },
-    { key: "languages", label: "Languages", jamKey: "languageIds" },
-    { key: "playlists", label: "Playlists", jamKey: "playlistIds" },
+// How a section finds its chips. "all": every chip, no search box (short lists). "filter": every chip is loaded and a
+// box narrows them in memory (a few hundred at most). "lookup": nothing loads up front; typing queries SQLite, since
+// the library holds thousands of artists. A lookup section's `items` holds only its picks.
+type SearchMode = "all" | "filter" | "lookup";
+
+const CATEGORIES: { key: Category; label: string; jamKey: keyof WhitelistSetting; search: SearchMode; noun: string }[] = [
+    { key: "genres", label: "Genres", jamKey: "genreIds", search: "filter", noun: "genres" },
+    { key: "artists", label: "Artists", jamKey: "artistIds", search: "lookup", noun: "artists" },
+    { key: "timePeriods", label: "Decades", jamKey: "timePeriodIds", search: "all", noun: "decades" },
+    { key: "languages", label: "Languages", jamKey: "languageIds", search: "all", noun: "languages" },
+    { key: "playlists", label: "Playlists", jamKey: "playlistIds", search: "filter", noun: "playlists" },
 ];
 
-function nextStatus(s: FilterStatus): FilterStatus {
-    return s === "none" ? "include" : s === "include" ? "exclude" : "none";
-}
+// Most artist results shown at once. Search starts at the first character: names that start with it rank first, so
+// one letter already gives a useful list, and a single CJK character or a short name like "U2" is a real search.
+// Past this many, the list asks for more letters instead of growing.
+const ARTIST_RESULT_LIMIT = 30;
+const ARTIST_SEARCH_DEBOUNCE_MS = 150;
+
+const EMPTY_QUERIES: Record<Category, string> = { genres: "", artists: "", timePeriods: "", languages: "", playlists: "" };
 
 function emptyWhitelist(): WhitelistSetting {
     return { artistIds: [], playlistIds: [], genreIds: [], timePeriodIds: [], languageIds: [], moodIds: [], themeIds: [] };
@@ -68,6 +72,9 @@ export default function GenreJamEditor() {
         languages: false,
         playlists: false,
     });
+    const [queries, setQueries] = useState<Record<Category, string>>(EMPTY_QUERIES);
+    // The rows of the last finished artist search, for `query`. `more` is true when the limit cut the list short.
+    const [artistResults, setArtistResults] = useState<{ query: string; rows: FilterOption[]; more: boolean }>({ query: "", rows: [], more: false });
     const [heavinessEnabled, setHeavinessEnabled] = useState(false);
     const [heavinessStart, setHeavinessStart] = useState(4); // band start; band = [heavinessStart, heavinessStart + 2]
     const [jamName, setJamName] = useState("");
@@ -76,7 +83,6 @@ export default function GenreJamEditor() {
     useEffect(() => {
         (async () => {
             const playlists = await DbQueries.getPlaylists(db, userId);
-            const artists = await DbQueries.getArtists(db);
             const tags = await DbQueries.getTags(db);
             const tagItems = (type: TagType) =>
                 tags.filter((t) => t.type === type).map((t) => ({ id: t.tagId, name: t.name }));
@@ -84,6 +90,11 @@ export default function GenreJamEditor() {
             // When editing, overlay the saved jam's include/exclude (and mood) selections onto the catalogs so
             // every chip reflects how the jam was last saved.
             const editing = editingId ? await DbQueries.getGenreJam(db, userId, editingId) : undefined;
+            // Artists aren't listed, so a saved jam's picks are loaded by id. A pick whose artist row is missing
+            // locally stays as "Unknown artist" so saving the jam doesn't silently drop it.
+            const pickedArtistIds = [...(editing?.whitelists?.artistIds ?? []), ...(editing?.blacklists?.artistIds ?? [])];
+            const artistNames = new Map((await DbQueries.getArtistsByIds(db, pickedArtistIds)).map((a) => [a.artistId, a.name]));
+            const pickedArtists = [...new Set(pickedArtistIds)].map((id) => ({ id, name: artistNames.get(id) ?? "Unknown artist" }));
             const toItems = (arr: { id: string; name: string }[], jamKey: keyof WhitelistSetting): FilterItem[] => {
                 const inc = new Set(editing?.whitelists?.[jamKey] ?? []);
                 const exc = new Set(editing?.blacklists?.[jamKey] ?? []);
@@ -96,7 +107,7 @@ export default function GenreJamEditor() {
 
             setItems({
                 genres: toItems(tagItems(TagType.Genre), "genreIds"),
-                artists: toItems(artists.map((a) => ({ id: a.artistId, name: a.name })), "artistIds"),
+                artists: toItems(pickedArtists, "artistIds"),
                 timePeriods: toItems(tagItems(TagType.TimePeriod), "timePeriodIds"),
                 languages: toItems(tagItems(TagType.Language), "languageIds"),
                 playlists: toItems(playlists.map((p) => ({ id: p.playlistId, name: p.name })), "playlistIds"),
@@ -129,12 +140,37 @@ export default function GenreJamEditor() {
         })().catch((e) => log.warn("genre-jam", "Loading the jam builder's options failed.", e));
     }, [db, userId, editingId]);
 
-    const cycleItem = (cat: Category, id: string) => {
-        setItems((prev) => ({
-            ...prev,
-            [cat]: prev[cat].map((it) => (it.id === id ? { ...it, status: nextStatus(it.status) } : it)),
-        }));
+    // Artist search: nothing is queried until something is typed, and only the newest query's rows are kept.
+    const artistQuery = queries.artists.trim();
+    useEffect(() => {
+        if (artistQuery === "") {
+            setArtistResults({ query: "", rows: [], more: false });
+            return;
+        }
+        let cancelled = false;
+        const timer = setTimeout(() => {
+            DbQueries.searchArtists(db, userId, artistQuery, ARTIST_RESULT_LIMIT + 1)
+                .then((rows) => {
+                    if (!cancelled) {
+                        setArtistResults({
+                            query: artistQuery,
+                            rows: rows.slice(0, ARTIST_RESULT_LIMIT).map((a) => ({ id: a.artistId, name: a.name })),
+                            more: rows.length > ARTIST_RESULT_LIMIT,
+                        });
+                    }
+                })
+                .catch((e) => log.warn("genre-jam", "Searching artists failed.", e));
+        }, ARTIST_SEARCH_DEBOUNCE_MS);
+        return () => {
+            cancelled = true;
+            clearTimeout(timer);
+        };
+    }, [db, userId, artistQuery]);
+
+    const cycleItem = (cat: Category, chip: FilterOption, dropUnpicked: boolean) => {
+        setItems((prev) => ({ ...prev, [cat]: cycleChip(prev[cat], chip, dropUnpicked) }));
     };
+    const setQuery = (cat: Category, text: string) => setQueries((prev) => ({ ...prev, [cat]: text }));
     const toggleMood = (id: string) => {
         setMoods((prev) => prev.map((m) => (m.id === id ? { ...m, status: m.status === "include" ? "none" : "include" } : m)));
     };
@@ -188,9 +224,70 @@ export default function GenreJamEditor() {
         setTimeout(() => setSaved(false), 1800);
     };
 
+    const chipRow = (cat: Category, chips: FilterItem[], dropUnpicked: boolean) => (
+        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: theme.space.sm, paddingBottom: theme.space.md }}>
+            {chips.map((it) => (
+                <Chip
+                    key={it.id}
+                    label={it.name}
+                    state={it.status === "include" ? "selected" : it.status === "exclude" ? "excluded" : "idle"}
+                    onPress={() => cycleItem(cat, it, dropUnpicked)}
+                />
+            ))}
+        </View>
+    );
+    const hint = (text: string) => (
+        <Text variant="caption" color="textFaint" style={{ paddingBottom: theme.space.sm }}>
+            {text}
+        </Text>
+    );
+
+    const renderSectionBody = (cat: (typeof CATEGORIES)[number]) => {
+        const list = items[cat.key];
+        if (cat.search === "all") {
+            return list.length === 0 ? hint("None available.") : chipRow(cat.key, list, false);
+        }
+        if (cat.search === "filter" && list.length === 0) {
+            return hint("None available.");
+        }
+        const query = queries[cat.key].trim();
+        const lookup = cat.search === "lookup";
+        // While a newer artist search runs, the previous results stay up so the chips don't flicker per keystroke.
+        const matches = lookup ? (query === "" ? [] : artistResults.rows) : filterByName(list, query);
+        const chips = visibleChips(list, matches);
+        const searching = lookup && query !== "" && artistResults.query !== query;
+        let note: string | null = null;
+        if (lookup && query === "") {
+            note = list.length ? null : "Type a name to find artists.";
+        } else if (query !== "" && !searching && matches.length === 0) {
+            note = `No ${cat.noun} match “${query}”.`;
+        } else if (lookup && query !== "" && artistResults.more) {
+            note = `Showing the first ${ARTIST_RESULT_LIMIT}. Type more to narrow it down.`;
+        }
+        return (
+            <>
+                <TextField
+                    placeholder={`Search ${cat.noun}`}
+                    value={queries[cat.key]}
+                    onChangeText={(text) => setQuery(cat.key, text)}
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    accessibilityLabel={`Search ${cat.noun}`}
+                    style={{ marginBottom: theme.space.sm }}
+                />
+                {chips.length ? chipRow(cat.key, chips, lookup) : null}
+                {note ? hint(note) : null}
+            </>
+        );
+    };
+
     return (
         <Screen>
-            <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={{ paddingBottom: totalPlayerBarHeight + insets.bottom + theme.space.xl }}>
+            <ScrollView
+                showsVerticalScrollIndicator={false}
+                // A chip tap while the search keyboard is up should toggle the chip, not just close the keyboard.
+                keyboardShouldPersistTaps="handled"
+                contentContainerStyle={{ paddingBottom: totalPlayerBarHeight + insets.bottom + theme.space.xl }}>
                 <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginTop: theme.space.md }}>
                     <IconButton name="chevron-back" size={24} color={theme.color.textMuted} onPress={() => router.back()} accessibilityLabel="Back" />
                     <Text variant="micro" color="textMuted">
@@ -299,24 +396,7 @@ export default function GenreJamEditor() {
                                 </View>
                                 <Ionicons name={expanded[cat.key] ? "chevron-up" : "chevron-down"} size={18} color={theme.color.textFaint} />
                             </Pressable>
-                            {expanded[cat.key] ? (
-                                list.length === 0 ? (
-                                    <Text variant="caption" color="textFaint" style={{ paddingBottom: theme.space.sm }}>
-                                        None available.
-                                    </Text>
-                                ) : (
-                                    <View style={{ flexDirection: "row", flexWrap: "wrap", gap: theme.space.sm, paddingBottom: theme.space.md }}>
-                                        {list.map((it) => (
-                                            <Chip
-                                                key={it.id}
-                                                label={it.name}
-                                                state={it.status === "include" ? "selected" : it.status === "exclude" ? "excluded" : "idle"}
-                                                onPress={() => cycleItem(cat.key, it.id)}
-                                            />
-                                        ))}
-                                    </View>
-                                )
-                            ) : null}
+                            {expanded[cat.key] ? renderSectionBody(cat) : null}
                             <Divider />
                         </View>
                     );
