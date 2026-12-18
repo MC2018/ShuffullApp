@@ -683,6 +683,7 @@ export interface MergeableGenreJam {
     blacklists: WhitelistSetting;
     heavinessMin: number | null;
     heavinessMax: number | null;
+    languagesOnly: boolean;
 }
 
 /**
@@ -711,12 +712,12 @@ export function mergeGenreJams<T extends MergeableGenreJam>(
 
     const merged: MergeableGenreJam[] = serverJams
         .filter(x => !pending.has(x.genreJamId))
-        .map(({ genreJamId, name, whitelists, blacklists, heavinessMin, heavinessMax }) =>
-            ({ genreJamId, name, whitelists, blacklists, heavinessMin, heavinessMax }));
+        .map(({ genreJamId, name, whitelists, blacklists, heavinessMin, heavinessMax, languagesOnly }) =>
+            ({ genreJamId, name, whitelists, blacklists, heavinessMin, heavinessMax, languagesOnly }));
     for (const [genreJamId, save] of pending) {
         if (save) {
             const { name, whitelists, blacklists, heavinessMin, heavinessMax } = save;
-            merged.push({ genreJamId, name, whitelists, blacklists, heavinessMin, heavinessMax });
+            merged.push({ genreJamId, name, whitelists, blacklists, heavinessMin, heavinessMax, languagesOnly: save.languagesOnly ?? false });
         }
     }
     return merged;

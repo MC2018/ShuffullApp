@@ -288,6 +288,13 @@
       "when": 1797611575924,
       "tag": "0040_device_auto_download_settings",
       "breakpoints": true
+    },
+    {
+      "idx": 41,
+      "version": "6",
+      "when": 1797633227877,
+      "tag": "0041_jam_languages_only",
+      "breakpoints": true
     }
   ]
 }

@@ -408,18 +408,18 @@ describe("mergeGenreJams", () => {
     const filters = (genreIds: string[] = []) =>
         ({ artistIds: [], playlistIds: [], genreIds, timePeriodIds: [], languageIds: [], moodIds: [], themeIds: [] });
     const serverJam = (genreJamId: string, name: string) => ({
-        genreJamId, name, whitelists: filters(["tag-rock"]), blacklists: filters(), heavinessMin: 4, heavinessMax: 6,
+        genreJamId, name, whitelists: filters(["tag-rock"]), blacklists: filters(), heavinessMin: 4, heavinessMax: 6, languagesOnly: false,
         version: new Date("2026-11-19T00:00:00Z"),
     });
     const save = (genreJamId: string, name: string) => ({
         requestType: RequestType.SaveGenreJam,
-        payload: { genreJamId, name, whitelists: filters(), blacklists: filters(), heavinessMin: null, heavinessMax: null },
+        payload: { genreJamId, name, whitelists: filters(), blacklists: filters(), heavinessMin: null, heavinessMax: null, languagesOnly: false },
     });
     const del = (genreJamId: string) => ({ requestType: RequestType.DeleteGenreJam, payload: { genreJamId } });
 
     it("takes the server's jams as they are when nothing about them is queued", () => {
         expect(mergeGenreJams([serverJam("jam-1", "Loud")], [{ requestType: RequestType.SetSongLikeStatus }])).toEqual([{
-            genreJamId: "jam-1", name: "Loud", whitelists: filters(["tag-rock"]), blacklists: filters(), heavinessMin: 4, heavinessMax: 6,
+            genreJamId: "jam-1", name: "Loud", whitelists: filters(["tag-rock"]), blacklists: filters(), heavinessMin: 4, heavinessMax: 6, languagesOnly: false,
         }]);
     });
 
@@ -430,6 +430,14 @@ describe("mergeGenreJams", () => {
 
         expect(merged.map(x => [x.genreJamId, x.name])).toEqual([["jam-1", "Loudest"], ["jam-2", "New"]]);
         expect(merged[0].heavinessMin).toBeNull();
+    });
+
+    it("carries the server's Only-these-languages flag, and reads a save queued before the flag existed as Any (ShuffullApp#249)", () => {
+        const before249 = save("jam-2", "Old save");
+        delete (before249.payload as { languagesOnly?: boolean }).languagesOnly;
+        const merged = mergeGenreJams([{ ...serverJam("jam-1", "English only"), languagesOnly: true }], [before249]);
+
+        expect(merged.map(x => [x.genreJamId, x.languagesOnly])).toEqual([["jam-1", true], ["jam-2", false]]);
     });
 
     it("leaves out a jam whose delete is still queued, and brings back one saved again after its delete", () => {

@@ -492,7 +492,7 @@ describe("overallSync: genre jams (ShuffullApp#214)", () => {
     const filters = (genreIds: string[] = []) =>
         ({ artistIds: [], playlistIds: [], genreIds, timePeriodIds: [], languageIds: [], moodIds: [], themeIds: [] });
     const serverJam = (genreJamId: string, name: string): GenreJam =>
-        ({ genreJamId, name, whitelists: filters(["tag-rock"]), blacklists: filters(), heavinessMin: null, heavinessMax: null, version: NEW_VERSION });
+        ({ genreJamId, name, whitelists: filters(["tag-rock"]), blacklists: filters(), heavinessMin: null, heavinessMax: null, languagesOnly: false, version: NEW_VERSION });
 
     beforeEach(async () => {
         db = makeDb();
@@ -504,7 +504,7 @@ describe("overallSync: genre jams (ShuffullApp#214)", () => {
     afterEach(() => vi.restoreAllMocks());
 
     it("the device's jams become the server's, with a save still queued here winning over the server's copy", async () => {
-        await saveGenreJam(db, { genreJamId: "jam-mine", userId: USER, name: "Edited here", whitelists: filters(), blacklists: filters(), heavinessMin: 3, heavinessMax: 5 });
+        await saveGenreJam(db, { genreJamId: "jam-mine", userId: USER, name: "Edited here", whitelists: filters(), blacklists: filters(), heavinessMin: 3, heavinessMax: 5, languagesOnly: false });
         const api = makeApi(apiSong("s1", "Changed", "hash-s1-v2"));
         api.genreJamGetAll.mockImplementation(async () => [serverJam("jam-desktop", "From desktop"), serverJam("jam-mine", "Old name")]);
 
@@ -518,7 +518,7 @@ describe("overallSync: genre jams (ShuffullApp#214)", () => {
 
     it("an API without genre jams (404) leaves the local jams alone and the rest of the sync still lands", async () => {
         vi.spyOn(console, "log").mockImplementation(() => {});
-        await saveGenreJam(db, { genreJamId: "jam-1", userId: USER, name: "Local", whitelists: filters(), blacklists: filters(), heavinessMin: null, heavinessMax: null });
+        await saveGenreJam(db, { genreJamId: "jam-1", userId: USER, name: "Local", whitelists: filters(), blacklists: filters(), heavinessMin: null, heavinessMax: null, languagesOnly: false });
         const api = makeApi(apiSong("s1", "Changed", "hash-s1-v2"));
         api.genreJamGetAll.mockImplementation(async () => { throw new ApiStatusFailureError("/api/v1/genre-jams", { status: 404 }); });
 

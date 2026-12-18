@@ -41,6 +41,7 @@
     },
     "heavinessMin": 6,
     "heavinessMax": 10,
+    "languagesOnly": true,
     "version": "2026-10-01T12:34:56.123456Z"
   }
 }

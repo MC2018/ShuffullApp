@@ -14,12 +14,20 @@ import { WhitelistSetting } from "@/app/services/db/types";
 import { launchJam } from "@/app/services/genre-jam";
 import { FilterItem, FilterOption, FilterStatus, cycleChip, filterByName, nextStatus, sectionNote, visibleChips } from "@/app/services/genre-jam/filterChips";
 import { useArtistSearch } from "@/app/services/genre-jam/useArtistSearch";
+import {
+    EMPTY_SWITCH_MEMO,
+    forgetSwitch,
+    languageNote,
+    switchLanguageMode,
+    tapLanguage,
+} from "@/app/services/genre-jam/languageChips";
 import PlayerBar, { totalPlayerBarHeight } from "@/app/components/music-control/organisms/PlayerBar";
 import { Button, Card, Chip, Divider, IconButton, Screen, SectionHeader, Text, TextField } from "@/app/components/ui";
 import { useTheme } from "@/app/theme";
 import { log } from "@/app/tools/log";
 
-type Category = "genres" | "artists" | "timePeriods" | "languages" | "playlists";
+// Languages aren't one of these: they have their own section near the top, with an Any / Only switch.
+type Category = "genres" | "artists" | "timePeriods" | "playlists";
 
 // How a section finds its chips. "all": every chip, no search box (short lists). "filter": every chip is loaded and a
 // box narrows them in memory (a few hundred at most). "lookup": nothing loads up front; typing queries SQLite, since
@@ -30,7 +38,6 @@ const CATEGORIES: { key: Category; label: string; jamKey: keyof WhitelistSetting
     { key: "genres", label: "Genres", jamKey: "genreIds", search: "filter", noun: "genres" },
     { key: "artists", label: "Artists", jamKey: "artistIds", search: "lookup", noun: "artists" },
     { key: "timePeriods", label: "Decades", jamKey: "timePeriodIds", search: "all", noun: "decades" },
-    { key: "languages", label: "Languages", jamKey: "languageIds", search: "all", noun: "languages" },
     { key: "playlists", label: "Playlists", jamKey: "playlistIds", search: "filter", noun: "playlists" },
 ];
 
@@ -39,7 +46,7 @@ const CATEGORIES: { key: Category; label: string; jamKey: keyof WhitelistSetting
 // Past this many, the list asks for more letters instead of growing.
 const ARTIST_RESULT_LIMIT = 30;
 
-const EMPTY_QUERIES: Record<Category, string> = { genres: "", artists: "", timePeriods: "", languages: "", playlists: "" };
+const EMPTY_QUERIES: Record<Category, string> = { genres: "", artists: "", timePeriods: "", playlists: "" };
 
 function emptyWhitelist(): WhitelistSetting {
     return { artistIds: [], playlistIds: [], genreIds: [], timePeriodIds: [], languageIds: [], moodIds: [], themeIds: [] };
@@ -60,16 +67,17 @@ export default function GenreJamEditor() {
         genres: [],
         artists: [],
         timePeriods: [],
-        languages: [],
         playlists: [],
     });
+    const [languages, setLanguages] = useState<FilterItem[]>([]);
+    const [languagesOnly, setLanguagesOnly] = useState(false);
+    const [switchMemo, setSwitchMemo] = useState(EMPTY_SWITCH_MEMO);
     const [moods, setMoods] = useState<FilterItem[]>([]);
     const [themes, setThemes] = useState<FilterItem[]>([]);
     const [expanded, setExpanded] = useState<Record<Category, boolean>>({
         genres: false,
         artists: false,
         timePeriods: false,
-        languages: false,
         playlists: false,
     });
     const [queries, setQueries] = useState<Record<Category, string>>(EMPTY_QUERIES);
@@ -108,9 +116,9 @@ export default function GenreJamEditor() {
                 genres: toItems(tagItems(TagType.Genre), "genreIds"),
                 artists: toItems(pickedArtists, "artistIds"),
                 timePeriods: toItems(tagItems(TagType.TimePeriod), "timePeriodIds"),
-                languages: toItems(tagItems(TagType.Language), "languageIds"),
                 playlists: toItems(playlists.map((p) => ({ id: p.playlistId, name: p.name })), "playlistIds"),
             });
+            setLanguages(toItems(tagItems(TagType.Language), "languageIds"));
 
             const moodIncludes = new Set(editing?.whitelists?.moodIds ?? []);
             setMoods(
@@ -131,6 +139,7 @@ export default function GenreJamEditor() {
 
             if (editing) {
                 setJamName(editing.name);
+                setLanguagesOnly(editing.languagesOnly ?? false);
                 if (editing.heavinessMin != null) {
                     setHeavinessEnabled(true);
                     setHeavinessStart(editing.heavinessMin);
@@ -150,6 +159,19 @@ export default function GenreJamEditor() {
     const cycleTheme = (id: string) => {
         setThemes((prev) => prev.map((t) => (t.id === id ? { ...t, status: nextStatus(t.status) } : t)));
     };
+    const chooseLanguageMode = (only: boolean) => {
+        if (only === languagesOnly) {
+            return;
+        }
+        const next = switchLanguageMode(languages, only, switchMemo);
+        setLanguagesOnly(only);
+        setLanguages(next.items);
+        setSwitchMemo(next.memo);
+    };
+    const tapLanguageChip = (id: string) => {
+        setLanguages((prev) => tapLanguage(prev, id, languagesOnly));
+        setSwitchMemo((prev) => forgetSwitch(prev, id));
+    };
     const toggleExpanded = (cat: Category) => setExpanded((prev) => ({ ...prev, [cat]: !prev[cat] }));
 
     const buildJam = (name: string): GenreJam => {
@@ -164,6 +186,9 @@ export default function GenreJamEditor() {
                 }
             }
         }
+        // In Only mode a language can only be picked, never excluded; switchLanguageMode already cleared excludes.
+        whitelists.languageIds = languages.filter((l) => l.status === "include").map((l) => l.id);
+        blacklists.languageIds = languagesOnly ? [] : languages.filter((l) => l.status === "exclude").map((l) => l.id);
         whitelists.moodIds = moods.filter((m) => m.status === "include").map((m) => m.id);
         whitelists.themeIds = themes.filter((t) => t.status === "include").map((t) => t.id);
         blacklists.themeIds = themes.filter((t) => t.status === "exclude").map((t) => t.id);
@@ -175,6 +200,7 @@ export default function GenreJamEditor() {
             blacklists,
             heavinessMin: heavinessEnabled ? heavinessStart : null,
             heavinessMax: heavinessEnabled ? heavinessStart + 2 : null,
+            languagesOnly,
         };
     };
 
@@ -282,6 +308,33 @@ export default function GenreJamEditor() {
                     </Text>
                     <Button label="Start Jam" icon="play" full onPress={handleStart} style={{ marginTop: theme.space.md }} />
                 </Card>
+
+                <SectionHeader title="Languages" />
+                <View style={{ flexDirection: "row", gap: theme.space.sm, marginBottom: theme.space.sm }}>
+                    <Chip label="Any of these" state={languagesOnly ? "idle" : "selected"} onPress={() => chooseLanguageMode(false)} />
+                    <Chip label="Only these" state={languagesOnly ? "selected" : "idle"} onPress={() => chooseLanguageMode(true)} />
+                </View>
+                {languages.length === 0 ? (
+                    <Text variant="caption" color="textFaint">
+                        No languages yet — they appear once songs are tagged.
+                    </Text>
+                ) : (
+                    <>
+                        <Text variant="caption" color="textFaint" style={{ marginBottom: theme.space.sm }}>
+                            {languageNote(languages, languagesOnly)}
+                        </Text>
+                        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: theme.space.sm }}>
+                            {languages.map((l) => (
+                                <Chip
+                                    key={l.id}
+                                    label={l.name}
+                                    state={l.status === "include" ? "selected" : l.status === "exclude" ? "excluded" : "idle"}
+                                    onPress={() => tapLanguageChip(l.id)}
+                                />
+                            ))}
+                        </View>
+                    </>
+                )}
 
                 <SectionHeader title="Mood" />
                 {moods.length === 0 ? (

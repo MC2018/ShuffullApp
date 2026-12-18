@@ -218,6 +218,8 @@ export interface SaveGenreJamPayload {
     blacklists: WhitelistSetting;
     heavinessMin: number | null;
     heavinessMax: number | null;
+    // Missing on saves queued before ShuffullApp#249, which meant "any of these languages".
+    languagesOnly?: boolean;
 }
 
 // A Genre Jam delete via DELETE /api/v1/genre-jams/{id}.
@@ -414,6 +416,9 @@ export const genreJamTable = sqliteTable("genre_jam", {
     // Stored as explicit min/max so moving to a fully custom range later is a trivial change.
     heavinessMin: integer("heaviness_min"),
     heavinessMax: integer("heaviness_max"),
+    // The included languages are the ONLY ones a song may carry (ShuffullApp#249): "only English" leaves out English +
+    // Japanese, and any song with no language tag. False means "has at least one of the included languages".
+    languagesOnly: integer("languages_only", { mode: "boolean" }).notNull().default(false),
 });
 
 // "Play this next" on a song request (ShuffullApp#108). The user's decision, so it is written the moment they tap,

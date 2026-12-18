@@ -186,8 +186,16 @@ describe("API contract: genre jams (ShuffullApp#214)", () => {
             blacklists: { genreIds: ["tag-ballad"], moodIds: ["tag-calm"], artistIds: [] },
             heavinessMin: 6,
             heavinessMax: 10,
+            languagesOnly: true,
         });
-        expect(genreJams[1]).toMatchObject({ genreJamId: "jam-any", heavinessMin: null, heavinessMax: null });
+        expect(genreJams[1]).toMatchObject({ genreJamId: "jam-any", heavinessMin: null, heavinessMax: null, languagesOnly: false });
+    });
+
+    it("a jam from an API older than the languagesOnly field parses as Any (ShuffullApp#249)", () => {
+        const raw = golden("genre-jams") as { genreJams: Record<string, unknown>[] };
+        const { languagesOnly: _, ...older } = raw.genreJams[0];
+
+        expect(GenreJamSchema.parse(older).languagesOnly).toBe(false);
     });
 
     it("PUT /genre-jams/{id} returns the saved jam in its envelope", () => {

@@ -114,7 +114,7 @@ const NO_FILTERS = { artistIds: [], playlistIds: [], genreIds: [], timePeriodIds
 
 // A saved genre jam.
 function jam(genreJamId: string, userId: string) {
-    return { genreJamId, userId, name: `Jam ${genreJamId}`, whitelists: NO_FILTERS, blacklists: NO_FILTERS, heavinessMin: null, heavinessMax: null };
+    return { genreJamId, userId, name: `Jam ${genreJamId}`, whitelists: NO_FILTERS, blacklists: NO_FILTERS, heavinessMin: null, heavinessMax: null, languagesOnly: false };
 }
 
 const jamIds = async (db: GenericDb, userId: string) => (await getGenreJams(db, userId)).map(x => x.genreJamId);

@@ -10,7 +10,7 @@ import type { GenericDb } from "@/app/services/db/GenericDb";
 import { addRequests, deadLetterRequests, getDeadLetterRequests, getRequests } from "@/app/services/db/queries/request";
 import { getGenreJams, saveGenreJam } from "@/app/services/db/queries/genreJam";
 import { getSongHidingReports } from "@/app/services/db/queries/duplicateReport";
-import { genreJamTable, songDuplicateReportTable } from "@/app/services/db/schema";
+import { songDuplicateReportTable } from "@/app/services/db/schema";
 import { getOpenListens, saveOpenListen } from "@/app/services/db/queries/listen";
 import { blockAutoDownloads, getAutoDownloadBlocks, getAutoDownloadSettings, saveAutoDownloadSettings } from "@/app/services/db/queries/autoDownload";
 import { getPlayNextIntents, savePlayNextIntent } from "@/app/services/db/queries/playNext";
@@ -126,6 +126,7 @@ const jam = {
     blacklists: { artistIds: [], playlistIds: [], genreIds: [], timePeriodIds: [], languageIds: [], moodIds: [], themeIds: [] },
     heavinessMin: 3,
     heavinessMax: 7,
+    languagesOnly: false,
 };
 // A listen the app died in, checkpointed but not yet closed into the outbox (ShuffullApp#57).
 const openListen = {
@@ -341,7 +342,12 @@ describe("upgrading a released install (on 0036) to the play-next table", () => 
         const db = asDb(sqlite);
         migrateTo(migrationsUpTo("0036_song_duplicate_reports"));
         await addRequests(db, [keep]);
-        await db.insert(genreJamTable).values(jam);
+        // A jam as 0036 stored it, before languages_only (0041) existed: it comes back as Any.
+        const { languagesOnly: _, ...jamOn0036 } = jam;
+        sqlite.prepare(`INSERT INTO genre_jam (genre_jam_id, user_id, name, whitelists, blacklists, heaviness_min, heaviness_max)
+                        VALUES (?, ?, ?, ?, ?, ?, ?)`)
+            .run(jamOn0036.genreJamId, jamOn0036.userId, jamOn0036.name, JSON.stringify(jamOn0036.whitelists),
+                JSON.stringify(jamOn0036.blacklists), jamOn0036.heavinessMin, jamOn0036.heavinessMax);
         await db.insert(songDuplicateReportTable).values(duplicateReport);
         sqlite.prepare("INSERT INTO songs (song_id, file_extension, file_hash, name) VALUES ('s1', '.mp3', 'h', 'Song')").run();
 

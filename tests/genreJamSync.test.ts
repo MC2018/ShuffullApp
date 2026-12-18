@@ -22,7 +22,7 @@ function makeDb(): GenericDb {
 const filters = (genreIds: string[] = []) =>
     ({ artistIds: [], playlistIds: [], genreIds, timePeriodIds: [], languageIds: [], moodIds: [], themeIds: [] });
 const jam = (genreJamId: string, name: string, userId = USER) =>
-    ({ genreJamId, userId, name, whitelists: filters(["tag-rock"]), blacklists: filters(), heavinessMin: 4, heavinessMax: 6 });
+    ({ genreJamId, userId, name, whitelists: filters(["tag-rock"]), blacklists: filters(), heavinessMin: 4, heavinessMax: 6, languagesOnly: false });
 
 describe("saving and deleting a Genre Jam queues it for the server", () => {
     let db: GenericDb;
@@ -34,9 +34,16 @@ describe("saving and deleting a Genre Jam queues it for the server", () => {
 
         expect(await getGenreJams(db, USER)).toEqual([{ ...jam("jam-1", "Louder"), heavinessMin: null, heavinessMax: null }]);
         expect((await getRequests(db, USER)).map(x => [x.requestType, x.payload])).toEqual([
-            [RequestType.SaveGenreJam, { genreJamId: "jam-1", name: "Loud", whitelists: filters(["tag-rock"]), blacklists: filters(), heavinessMin: 4, heavinessMax: 6 }],
-            [RequestType.SaveGenreJam, { genreJamId: "jam-1", name: "Louder", whitelists: filters(["tag-rock"]), blacklists: filters(), heavinessMin: null, heavinessMax: null }],
+            [RequestType.SaveGenreJam, { genreJamId: "jam-1", name: "Loud", whitelists: filters(["tag-rock"]), blacklists: filters(), heavinessMin: 4, heavinessMax: 6, languagesOnly: false }],
+            [RequestType.SaveGenreJam, { genreJamId: "jam-1", name: "Louder", whitelists: filters(["tag-rock"]), blacklists: filters(), heavinessMin: null, heavinessMax: null, languagesOnly: false }],
         ]);
+    });
+
+    it("an Only-these-languages jam keeps the flag, here and in the queued save (ShuffullApp#249)", async () => {
+        await saveGenreJam(db, { ...jam("jam-1", "English only"), languagesOnly: true });
+
+        expect((await getGenreJam(db, USER, "jam-1"))?.languagesOnly).toBe(true);
+        expect((await getRequests(db, USER)).map(x => (x.payload as { languagesOnly?: boolean }).languagesOnly)).toEqual([true]);
     });
 
     it("a delete removes the jam and queues the delete", async () => {

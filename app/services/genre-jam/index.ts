@@ -18,6 +18,10 @@ export function jamSummary(jam: GenreJam): string {
     if (moods > 0) {
         parts.push(`${moods} mood${moods > 1 ? "s" : ""}`);
     }
+    const languages = jam.whitelists?.languageIds?.length ?? 0;
+    if (jam.languagesOnly && languages > 0) {
+        parts.push(`only ${languages} language${languages > 1 ? "s" : ""}`);
+    }
     if (jam.heavinessMin && jam.heavinessMax) {
         parts.push(`heaviness ${jam.heavinessMin}–${jam.heavinessMax}`);
     }

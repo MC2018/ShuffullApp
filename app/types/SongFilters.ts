@@ -38,6 +38,9 @@ export class SongFilters {
     // to fall in the band.
     heavinessMin: number | null = null;
     heavinessMax: number | null = null;
+    // The whitelisted languages are the only ones a song may carry, not just one it must have (ShuffullApp#249). Means
+    // nothing while no language is whitelisted. Filters saved before it existed parse without it, which reads as false.
+    languagesOnly = false;
     // Audition-only narrowing: restrict the shuffle pool to songs that have NEVER been played, so a cohort
     // gives every track its first listen before repeating any. Set solely by the audition playlist play paths;
     // setSoleFilter clears it, so it can never leak from an audition session into an ordinary playlist.
@@ -55,6 +58,7 @@ export class SongFilters {
         songFilters.blacklists = normalizeWhitelist(genreJam.blacklists);
         songFilters.heavinessMin = genreJam.heavinessMin ?? null;
         songFilters.heavinessMax = genreJam.heavinessMax ?? null;
+        songFilters.languagesOnly = genreJam.languagesOnly ?? false;
         songFilters.genreJam = true;
 
         return songFilters;

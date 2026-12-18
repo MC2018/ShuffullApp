@@ -184,11 +184,14 @@ preference toward Loved tracks.* Filters only narrow it.
 
 **Editor (replaces the pill-grid):**
 1. Big **Start a Jam** button + a live pool estimate (e.g. "≈ 2,140 songs in this jam").
-2. **Mood** chips (new dimension — see §10).
-3. **Heaviness** slider (soft → heavy).
-4. **Include / Exclude** rows for Genres, Artists, Decades, Languages (friendly add +
+2. **Languages** chips with an **Any of these / Only these** switch. Any is include/exclude;
+   Only plays a song only if every language it's tagged with is picked (`languagesOnly`, so
+   "only English" keeps out English + Japanese songs). Switching to Only picks Instrumental.
+3. **Mood** chips (new dimension — see §10).
+4. **Heaviness** slider (soft → heavy).
+5. **Include / Exclude** rows for Genres, Artists, Decades (friendly add +
    include/exclude state, not a raw whitelist/blacklist grid).
-5. **Save & name** the jam; saved jams resurface on Home and in Library → Jams.
+6. **Save & name** the jam; saved jams resurface on Home and in Library → Jams.
 
 **Data model.** Reuse the existing `genre_jam` table (`genreJamId`, `name`, `whitelists`,
 `blacklists`). Additions needed:
