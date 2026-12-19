@@ -1,0 +1,12 @@
+{
+  "source": "jam:jam-full",
+  "sourceName": "Classic Christmas Jam",
+  "songId": "song-full",
+  "name": "Everybody Wants You",
+  "artists": [
+    "Billy Squier"
+  ],
+  "albumArtUrl": "https://shuffull-api.clausius.app/albumart/hash-full.jpg",
+  "streamUrl": "https://shuffull-api.clausius.app/api/v1/stream/song-full?exp=1766145600\u0026sig=c2lnbmF0dXJl",
+  "streamExpiresAt": "2026-10-02T08:00:00.000001Z"
+}

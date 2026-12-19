@@ -1,0 +1,41 @@
+{
+  "playlists": [
+    {
+      "playlistId": "playlist-1",
+      "name": "Classic Christmas Jam",
+      "version": "2026-10-01T12:34:56.123456Z",
+      "isExploratory": false
+    },
+    {
+      "playlistId": "playlist-2",
+      "name": "Auditions 12/19",
+      "version": "2026-10-02T08:00:00.000001Z",
+      "isExploratory": true
+    }
+  ],
+  "genreJams": [
+    {
+      "genreJamId": "jam-full",
+      "name": "Bing Jam",
+      "version": "2026-10-01T12:34:56.123456Z"
+    }
+  ],
+  "songs": [
+    {
+      "songId": "song-full",
+      "name": "Everybody Wants You",
+      "artists": [
+        "Billy Squier"
+      ],
+      "version": "2026-10-01T12:34:56.123456Z",
+      "likeStatus": 2
+    },
+    {
+      "songId": "song-sparse",
+      "name": "Untitled",
+      "artists": [],
+      "version": "2026-10-02T08:00:00.000001Z",
+      "likeStatus": 0
+    }
+  ]
+}

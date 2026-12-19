@@ -1,0 +1,21 @@
+{
+  "artists": [
+    {
+      "artistId": "artist-1",
+      "name": "Billy Squier",
+      "songs": [
+        {
+          "songId": "song-full",
+          "name": "Everybody Wants You",
+          "externalSongId": "dQw4w9WgXcQ"
+        },
+        {
+          "songId": "song-sparse",
+          "name": "The Stroke",
+          "externalSongId": null
+        }
+      ]
+    }
+  ],
+  "remaining": 12
+}
