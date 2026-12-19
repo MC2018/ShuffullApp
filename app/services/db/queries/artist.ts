@@ -1,15 +1,10 @@
 import { GenericDb } from "../GenericDb";
-import { artistTable, songArtistTable } from "../schema";
-import { and, eq, inArray, sql, asc } from "drizzle-orm";
+import { artistTable, listenStatTable, songArtistTable, songTable } from "../schema";
+import { and, eq, inArray, sql, asc, desc } from "drizzle-orm";
+import { LibraryArtist, pickCoverHashes } from "@/app/tools/libraryView";
 import { Artist } from "../models";
 import { chunkIds, chunkRows } from "./_chunk";
 import { notHiddenAsDuplicate } from "./duplicateReport";
-
-export interface ArtistWithCount {
-    artistId: string;
-    name: string;
-    songCount: number;
-}
 
 export async function updateArtists(db: GenericDb, artists: Artist[]): Promise<void> {
     // Grows with the number of songs synced, so it is chunked like the other bulk writes (see _chunk.ts).
@@ -74,18 +69,43 @@ export async function getArtist(db: GenericDb, artistId: string): Promise<Artist
     return rows.length ? rows[0] : undefined;
 }
 
-// Artists that have at least one local song, with how many, ordered by name — for the Artists browse list. Songs the
-// user hid as duplicates don't count, so an artist whose only song is hidden drops off the list.
-export async function getArtistsWithCounts(db: GenericDb, userId: string): Promise<ArtistWithCount[]> {
-    return await db
+// Artists that have at least one local song, for the Artists list (ShuffullApp#251): how many songs, this user's plays
+// across them, and up to 4 album covers (most played songs first, then newest) for the cover mosaic. Songs the user hid
+// as duplicates don't count, so an artist whose only song is hidden drops off the list. Unordered: the screen sorts.
+// With `artistId`, just that artist (the artist page's header).
+export async function getLibraryArtists(db: GenericDb, userId: string, artistId?: string): Promise<LibraryArtist[]> {
+    const plays = sql<number>`coalesce(${listenStatTable.plays}, 0)`;
+    const rows = await db
         .select({
             artistId: artistTable.artistId,
             name: artistTable.name,
-            songCount: sql<number>`count(${songArtistTable.songId})`,
+            fileHash: songTable.fileHash,
+            plays,
         })
-        .from(artistTable)
-        .innerJoin(songArtistTable, eq(songArtistTable.artistId, artistTable.artistId))
-        .where(notHiddenAsDuplicate(userId, songArtistTable.songId))
-        .groupBy(artistTable.artistId)
-        .orderBy(asc(artistTable.name));
+        .from(songArtistTable)
+        .innerJoin(artistTable, eq(artistTable.artistId, songArtistTable.artistId))
+        .innerJoin(songTable, eq(songTable.songId, songArtistTable.songId))
+        .leftJoin(listenStatTable, and(eq(listenStatTable.songId, songTable.songId), eq(listenStatTable.userId, userId)))
+        .where(
+            and(
+                notHiddenAsDuplicate(userId, songArtistTable.songId),
+                artistId === undefined ? undefined : eq(songArtistTable.artistId, artistId),
+            ),
+        )
+        .orderBy(desc(plays), desc(songTable.songId));
+
+    const byArtist = new Map<string, LibraryArtist & { hashes: string[] }>();
+    for (const row of rows) {
+        let a = byArtist.get(row.artistId);
+        if (a === undefined) {
+            a = { artistId: row.artistId, name: row.name, songCount: 0, plays: 0, coverHashes: [], hashes: [] };
+            byArtist.set(row.artistId, a);
+        }
+        a.songCount += 1;
+        a.plays += Number(row.plays);
+        if (a.hashes.length < 8) {
+            a.hashes.push(row.fileHash);
+        }
+    }
+    return [...byArtist.values()].map(({ hashes, ...a }) => ({ ...a, coverHashes: pickCoverHashes(hashes) }));
 }

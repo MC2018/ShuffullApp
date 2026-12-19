@@ -1,7 +1,7 @@
 import { SongFilters } from "@/app/types/SongFilters";
 import { GenericDb } from "../GenericDb";
 import { Song, UpdateSongMetadataPayload } from "../models";
-import { artistTable, downloadedSongTable, downloadQueueTable, playlistSongTable, recentlyPlayedSongTable, songArtistTable, songTable, songTagTable, tagTable, TagType, userSongTable } from "../schema";
+import { artistTable, downloadedSongTable, downloadQueueTable, listenStatTable, playlistSongTable, recentlyPlayedSongTable, songArtistTable, songTable, songTagTable, tagTable, TagType, userSongTable } from "../schema";
 import { and, eq, inArray, sql, asc, or, count } from "drizzle-orm";
 import { SongDetails } from "../types";
 // Import the dependency-free helper directly (not via @/app/tools, which re-exports React-Native-bound utils)
@@ -10,6 +10,7 @@ import { deterministicId } from "@/app/tools/pure";
 import { chunkIds, chunkRows } from "./_chunk";
 import { namedRows } from "./_rawRow";
 import { log } from "@/app/tools/log";
+import { LibrarySong, playedAt } from "@/app/tools/libraryView";
 import { notHiddenAsDuplicate } from "./duplicateReport";
 
 type FilteredSongs = {
@@ -280,6 +281,35 @@ export async function getAllSongDetails(db: GenericDb, userId: string): Promise<
     }
 
     return result;
+}
+
+// Every song for the Songs tab (ShuffullApp#251), with this user's like status, last play, play count and whether it is
+// downloaded, so the tab can sort and filter without another query. Same songs as getAllSongDetails.
+export async function getLibrarySongs(db: GenericDb, userId: string): Promise<LibrarySong[]> {
+    const details = await getAllSongDetails(db, userId);
+    const userSongs = await db
+        .select({ songId: userSongTable.songId, likeStatus: userSongTable.likeStatus, lastPlayed: userSongTable.lastPlayed })
+        .from(userSongTable)
+        .where(eq(userSongTable.userId, userId));
+    const stats = await db
+        .select({ songId: listenStatTable.songId, plays: listenStatTable.plays })
+        .from(listenStatTable)
+        .where(eq(listenStatTable.userId, userId));
+    const downloaded = await db.selectDistinct({ songId: downloadedSongTable.songId }).from(downloadedSongTable);
+
+    const userSongById = new Map(userSongs.map((u) => [u.songId, u]));
+    const playsById = new Map(stats.map((s) => [s.songId, s.plays]));
+    const downloadedIds = new Set(downloaded.map((d) => d.songId));
+    return details.map((d) => {
+        const us = userSongById.get(d.song.songId);
+        return {
+            ...d,
+            likeStatus: us?.likeStatus ?? 0,
+            lastPlayed: playedAt(us?.lastPlayed),
+            plays: playsById.get(d.song.songId) ?? 0,
+            downloaded: downloadedIds.has(d.song.songId),
+        };
+    });
 }
 
 // TODO: this is duplicated code from above, try to remove in the future

@@ -51,7 +51,7 @@ export class Downloader extends DownloadQueueRunner {
         return songFileName(song);
     }
 
-    public static generateAlbumArtFileName(song: Song) {
+    public static generateAlbumArtFileName(song: { fileHash: string }) {
         return albumArtFileName(song);
     }
 
@@ -71,11 +71,11 @@ export class Downloader extends DownloadQueueRunner {
         }
     }
 
-    public static generateLocalAlbumArtUri(song: Song) {
+    public static generateLocalAlbumArtUri(song: { fileHash: string }) {
         return path.join(albumArtFolder, Downloader.generateAlbumArtFileName(song));
     }
 
-    public static async generateServerAlbumArtUrl(song: Song) {
+    public static async generateServerAlbumArtUrl(song: { fileHash: string }) {
         const hostAddress = await AsyncStorage.getItem(STORAGE_KEYS.HOST_ADDRESS);
 
         if (hostAddress == null) {
@@ -86,7 +86,7 @@ export class Downloader extends DownloadQueueRunner {
     }
 
     /** The song's album art as an image source: the downloaded copy if there is one, else the server's. */
-    public static async resolveAlbumArt(song: Song): Promise<{ uri: string }> {
+    public static async resolveAlbumArt(song: { fileHash: string }): Promise<{ uri: string }> {
         const localUri = Downloader.generateLocalAlbumArtUri(song);
         if (await Downloader.fileExists(localUri)) {
             return { uri: localUri };

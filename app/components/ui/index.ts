@@ -10,3 +10,5 @@ export { default as ListRow } from "./ListRow";
 export { default as SectionHeader } from "./SectionHeader";
 export { default as Divider } from "./Divider";
 export { default as MarqueeText } from "./MarqueeText";
+export { default as OptionSheet } from "./OptionSheet";
+export { default as AlphabetBar } from "./AlphabetBar";
