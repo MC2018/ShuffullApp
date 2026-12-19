@@ -5,6 +5,7 @@ import { Ionicons } from "@expo/vector-icons";
 import { SongDetails } from "@/app/services/db/types";
 import { IconButton, ListRow } from "@/app/components/ui";
 import { useTheme } from "@/app/theme";
+import { space } from "@/app/theme/tokens";
 import { AuditionRowState } from "@/app/tools/audition";
 
 interface SongListProps {
@@ -30,7 +31,7 @@ interface SongListProps {
 
 const ART_SIZE = 44;
 // Every row is this tall: the art plus ListRow's vertical padding. Fixed so getItemLayout can skip measuring.
-export const SONG_ROW_HEIGHT = ART_SIZE + 2 * 12;
+const SONG_ROW_HEIGHT = ART_SIZE + 2 * space.md;
 
 export function SongList({ songs, onSelectSong, onShowInfo, onKeepSong, auditionStates, ListHeaderComponent, ListEmptyComponent, listRef }: SongListProps) {
     const theme = useTheme();

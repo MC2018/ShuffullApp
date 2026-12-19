@@ -1,7 +1,7 @@
 import { GenericDb } from "../GenericDb";
 import { artistTable, listenStatTable, songArtistTable, songTable } from "../schema";
 import { and, eq, inArray, sql, asc, desc } from "drizzle-orm";
-import { LibraryArtist, pickCoverHashes } from "@/app/tools/libraryView";
+import { LibraryArtist } from "@/app/tools/libraryView";
 import { Artist } from "../models";
 import { chunkIds, chunkRows } from "./_chunk";
 import { notHiddenAsDuplicate } from "./duplicateReport";
@@ -94,18 +94,20 @@ export async function getLibraryArtists(db: GenericDb, userId: string, artistId?
         )
         .orderBy(desc(plays), desc(songTable.songId));
 
-    const byArtist = new Map<string, LibraryArtist & { hashes: string[] }>();
+    // The cover mosaic shows each picture once, so songs sharing a file hash (re-uploads, duplicates) add one tile.
+    const COVERS = 4;
+    const byArtist = new Map<string, LibraryArtist>();
     for (const row of rows) {
         let a = byArtist.get(row.artistId);
         if (a === undefined) {
-            a = { artistId: row.artistId, name: row.name, songCount: 0, plays: 0, coverHashes: [], hashes: [] };
+            a = { artistId: row.artistId, name: row.name, songCount: 0, plays: 0, coverHashes: [] };
             byArtist.set(row.artistId, a);
         }
         a.songCount += 1;
         a.plays += Number(row.plays);
-        if (a.hashes.length < 8) {
-            a.hashes.push(row.fileHash);
+        if (a.coverHashes.length < COVERS && !a.coverHashes.includes(row.fileHash)) {
+            a.coverHashes.push(row.fileHash);
         }
     }
-    return [...byArtist.values()].map(({ hashes, ...a }) => ({ ...a, coverHashes: pickCoverHashes(hashes) }));
+    return [...byArtist.values()];
 }

@@ -11,15 +11,14 @@ import { SongList } from "@/app/components/songs/molecules/SongList";
 import { SongDetails } from "@/app/services/db/types";
 import { MediaManager } from "@/app/services/media-manager";
 import { AlphabetBar, Chip, OptionSheet, Screen, Text, TextField } from "@/app/components/ui";
+import { useJumpBar } from "@/app/components/ui/AlphabetBar";
 import { useTheme } from "@/app/theme";
 import { log } from "@/app/tools/log";
 import { STORAGE_KEYS } from "@/app/constants/storageKeys";
 import {
     filterLibrarySongs,
-    jumpIndex,
     LibrarySong,
     parseSongsViewPrefs,
-    sectionStarts,
     SONG_FILTERS,
     SONG_SORTS,
     songSection,
@@ -76,23 +75,12 @@ export default function SongsScreen() {
         listRef.current?.scrollToOffset({ offset: 0, animated: false });
     };
 
-    const visible = useMemo(
-        () => (songs && prefs ? sortLibrarySongs(filterLibrarySongs(songs, prefs.filter, query), prefs.sort) : []),
-        [songs, prefs, query],
-    );
-    const starts = useMemo(
-        () => (prefs ? sectionStarts(visible.map((s) => songSection(s, prefs.sort))) : new Map<string, number>()),
-        [visible, prefs],
-    );
-    const available = useMemo(() => new Set(starts.keys()), [starts]);
-    const showBar = starts.size > 0 && visible.length > 20;
-
-    const jumpTo = (letter: string) => {
-        const index = jumpIndex(starts, letter);
-        if (index !== undefined) {
-            listRef.current?.scrollToIndex({ index, animated: false });
-        }
-    };
+    // Sorted once per sort change; typing in the search box only filters, which keeps the order.
+    const sort = prefs?.sort;
+    const sorted = useMemo(() => (songs && sort ? sortLibrarySongs(songs, sort) : []), [songs, sort]);
+    const visible = useMemo(() => (prefs ? filterLibrarySongs(sorted, prefs.filter, query) : []), [sorted, prefs, query]);
+    const sections = useMemo(() => (sort ? visible.map((s) => songSection(s, sort)) : []), [visible, sort]);
+    const jumpBar = useJumpBar(listRef, sections);
 
     const handleSelectSong = async (songInfo: SongDetails) => {
         await MediaManager.playSpecificSong(songInfo.song.songId);
@@ -169,7 +157,7 @@ export default function SongsScreen() {
                             }
                         />
                     </View>
-                    {showBar ? <AlphabetBar available={available} onSelect={jumpTo} /> : null}
+                    {jumpBar.show ? <AlphabetBar available={jumpBar.available} onSelect={jumpBar.jumpTo} /> : null}
                 </View>
             </View>
             {prefs ? (

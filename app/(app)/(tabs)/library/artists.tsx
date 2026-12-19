@@ -9,23 +9,23 @@ import { useDb } from "@/app/services/db/DbProvider";
 import PlayerBar, { totalPlayerBarHeight } from "@/app/components/music-control/organisms/PlayerBar";
 import ArtistArt from "@/app/components/art/ArtistArt";
 import { AlphabetBar, Chip, ListRow, Screen, Text, TextField } from "@/app/components/ui";
+import { useJumpBar } from "@/app/components/ui/AlphabetBar";
 import { useTheme } from "@/app/theme";
+import { space } from "@/app/theme/tokens";
 import { log } from "@/app/tools/log";
 import { STORAGE_KEYS } from "@/app/constants/storageKeys";
 import {
     ARTIST_SORTS,
     ArtistSort,
-    jumpIndex,
     LibraryArtist,
     parseArtistSort,
     sectionOf,
-    sectionStarts,
     sortLibraryArtists,
 } from "@/app/tools/libraryView";
 
 const ART_SIZE = 48;
 // The art plus ListRow's vertical padding; fixed so the A–Z bar can scroll to an exact row.
-const ROW_HEIGHT = ART_SIZE + 2 * 12;
+const ROW_HEIGHT = ART_SIZE + 2 * space.md;
 
 function subtitle(a: LibraryArtist): string {
     const songs = `${a.songCount} song${a.songCount === 1 ? "" : "s"}`;
@@ -78,19 +78,8 @@ export default function ArtistsScreen() {
         const matched = q === "" ? artists : artists.filter((a) => a.name.toLowerCase().includes(q));
         return sortLibraryArtists(matched, sort);
     }, [artists, sort, q]);
-    const starts = useMemo(
-        () => (sort === "name" ? sectionStarts(visible.map((a) => sectionOf(a.name))) : new Map<string, number>()),
-        [visible, sort],
-    );
-    const available = useMemo(() => new Set(starts.keys()), [starts]);
-    const showBar = starts.size > 0 && visible.length > 20;
-
-    const jumpTo = (letter: string) => {
-        const index = jumpIndex(starts, letter);
-        if (index !== undefined) {
-            listRef.current?.scrollToIndex({ index, animated: false });
-        }
-    };
+    const sections = useMemo(() => (sort === "name" ? visible.map((a) => sectionOf(a.name)) : []), [visible, sort]);
+    const jumpBar = useJumpBar(listRef, sections);
 
     const chevron = <Ionicons name="chevron-forward" size={18} color={theme.color.textFaint} />;
     const loading = artists === null || sort === null;
@@ -144,7 +133,7 @@ export default function ArtistsScreen() {
                             />
                         )}
                     />
-                    {showBar ? <AlphabetBar available={available} onSelect={jumpTo} /> : null}
+                    {jumpBar.show ? <AlphabetBar available={jumpBar.available} onSelect={jumpBar.jumpTo} /> : null}
                 </View>
             </View>
             <PlayerBar />

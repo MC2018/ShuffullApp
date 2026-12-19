@@ -11,6 +11,7 @@ import { chunkIds, chunkRows } from "./_chunk";
 import { namedRows } from "./_rawRow";
 import { log } from "@/app/tools/log";
 import { LibrarySong, playedAt } from "@/app/tools/libraryView";
+import { LikeStatus } from "@/app/enums/LikeStatus";
 import { notHiddenAsDuplicate } from "./duplicateReport";
 
 type FilteredSongs = {
@@ -304,7 +305,8 @@ export async function getLibrarySongs(db: GenericDb, userId: string): Promise<Li
         const us = userSongById.get(d.song.songId);
         return {
             ...d,
-            likeStatus: us?.likeStatus ?? 0,
+            // The column is a plain integer holding a LikeStatus (the server's enum values).
+            likeStatus: (us?.likeStatus ?? LikeStatus.Neutral) as LikeStatus,
             lastPlayed: playedAt(us?.lastPlayed),
             plays: playsById.get(d.song.songId) ?? 0,
             downloaded: downloadedIds.has(d.song.songId),

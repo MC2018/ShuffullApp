@@ -26,7 +26,6 @@ import {
     LibrarySong,
     parseArtistSort,
     parseSongsViewPrefs,
-    pickCoverHashes,
     playedAt,
     sectionOf,
     sectionStarts,
@@ -202,10 +201,6 @@ describe("helpers", () => {
         expect(playedAt(null)).toBeNull();
         expect(playedAt(new Date("2026-01-01"))?.toISOString()).toBe("2026-01-01T00:00:00.000Z");
     });
-
-    it("picks up to 4 distinct covers in order", () => {
-        expect(pickCoverHashes(["a", "b", "a", "c", "d", "e"])).toEqual(["a", "b", "c", "d"]);
-    });
 });
 
 describe("library queries", () => {
@@ -275,6 +270,23 @@ describe("library queries", () => {
         // Most played first, then newest.
         expect(byId.get("x")?.coverHashes).toEqual(["hash-c", "hash-a", "hash-b"]);
         expect(byId.get("y")).toMatchObject({ songCount: 1, plays: 4, coverHashes: ["hash-a"] });
+    });
+
+    it("shows each cover once in the mosaic, at most 4", async () => {
+        await db.insert(songTable).values([
+            // Newest of the unplayed, so it would be the third tile if repeats counted.
+            song("z1", "Copy of Gamma", { fileHash: "hash-c" }),
+            song("e"),
+            song("f"),
+            song("g"),
+        ]);
+        await db.insert(songArtistTable).values(
+            ["z1", "e", "f", "g"].map((songId) => ({ songArtistId: `sa-${songId}`, songId, artistId: "x" })),
+        );
+        const x = (await getLibraryArtists(db, USER, "x"))[0];
+
+        expect(x.songCount).toBe(7);
+        expect(x.coverHashes).toEqual(["hash-c", "hash-a", "hash-g", "hash-f"]);
     });
 
     it("shows the hidden song's artist to a user who didn't hide it", async () => {
