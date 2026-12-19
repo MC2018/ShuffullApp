@@ -53,4 +53,9 @@ export const STORAGE_KEYS = {
     // JSON DuplicateReportSyncKey { userId, version, reportId }: the last report the duplicate-reports feed sent, which
     // the next sync pages on from (duplicateReportFeedStart). Its userId keeps one account's key from skipping another's.
     DUPLICATE_REPORT_SYNC_KEY: "DUPLICATE_REPORT_SYNC_KEY",
+    // JSON SongsViewPrefs { sort, filter }: the Songs tab's sort and filter chip (tools/libraryView, ShuffullApp#251).
+    // Per device, never synced.
+    LIBRARY_SONGS_VIEW: "LIBRARY_SONGS_VIEW",
+    // The Artists list's sort (ArtistSort). Per device, never synced.
+    LIBRARY_ARTIST_SORT: "LIBRARY_ARTIST_SORT",
 };

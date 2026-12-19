@@ -1,6 +1,8 @@
-import { View } from "react-native";
-import { useEffect, useState } from "react";
-import { router } from "expo-router";
+import { FlatList, Pressable, ScrollView, View } from "react-native";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { router, useFocusEffect } from "expo-router";
+import { Ionicons } from "@expo/vector-icons";
+import AsyncStorage from "@react-native-async-storage/async-storage";
 import { useDb } from "@/app/services/db/DbProvider";
 import DbQueries from "@/app/services/db/queries";
 import { useCurrentUser } from "@/app/services/auth/CurrentUserProvider";
@@ -8,61 +10,166 @@ import PlayerBar, { totalPlayerBarHeight } from "@/app/components/music-control/
 import { SongList } from "@/app/components/songs/molecules/SongList";
 import { SongDetails } from "@/app/services/db/types";
 import { MediaManager } from "@/app/services/media-manager";
-import { Screen, Text, TextField } from "@/app/components/ui";
+import { AlphabetBar, Chip, OptionSheet, Screen, Text, TextField } from "@/app/components/ui";
+import { useJumpBar } from "@/app/components/ui/AlphabetBar";
 import { useTheme } from "@/app/theme";
 import { log } from "@/app/tools/log";
+import { STORAGE_KEYS } from "@/app/constants/storageKeys";
+import {
+    filterLibrarySongs,
+    LibrarySong,
+    parseSongsViewPrefs,
+    SONG_FILTERS,
+    SONG_SORTS,
+    songSection,
+    sortLibrarySongs,
+    SongsViewPrefs,
+} from "@/app/tools/libraryView";
 
+const EMPTY_TEXT: Record<SongsViewPrefs["filter"], string> = {
+    all: "No songs yet.",
+    liked: "No liked songs yet.",
+    downloaded: "No downloaded songs.",
+    auditions: "No audition songs right now.",
+};
+
+// Every song in the library (ShuffullApp#251): sort, filter chips, search, album art, and an A–Z bar when sorted by name.
 export default function SongsScreen() {
     const theme = useTheme();
-    const [songs, setSongs] = useState<SongDetails[]>([]);
-    const [filteredSongs, setFilteredSongs] = useState<SongDetails[]>([]);
     const db = useDb();
     const userId = useCurrentUser();
+    const listRef = useRef<FlatList<SongDetails>>(null);
+    const [songs, setSongs] = useState<LibrarySong[] | null>(null);
+    const [prefs, setPrefs] = useState<SongsViewPrefs | null>(null);
+    const [query, setQuery] = useState("");
+    const [sortOpen, setSortOpen] = useState(false);
 
     useEffect(() => {
-        (async () => {
-            const all = await DbQueries.getAllSongDetails(db, userId);
-            setSongs(all);
-            setFilteredSongs(all);
-        })().catch((e) => log.warn("songs", "Loading songs failed.", e));
-    }, [db, userId]);
+        AsyncStorage.getItem(STORAGE_KEYS.LIBRARY_SONGS_VIEW)
+            .then((raw) => setPrefs(parseSongsViewPrefs(raw)))
+            .catch(() => setPrefs(parseSongsViewPrefs(null)));
+    }, []);
+
+    // Reload on focus, so likes, plays and downloads changed elsewhere show here.
+    useFocusEffect(
+        useCallback(() => {
+            let cancelled = false;
+            DbQueries.getLibrarySongs(db, userId)
+                .then((all) => {
+                    if (!cancelled) {
+                        setSongs(all);
+                    }
+                })
+                .catch((e) => log.warn("songs", "Loading songs failed.", e));
+            return () => {
+                cancelled = true;
+            };
+        }, [db, userId]),
+    );
+
+    const updatePrefs = (next: SongsViewPrefs) => {
+        setPrefs(next);
+        AsyncStorage.setItem(STORAGE_KEYS.LIBRARY_SONGS_VIEW, JSON.stringify(next)).catch((e) =>
+            log.warn("songs", "Saving the songs view failed.", e),
+        );
+        listRef.current?.scrollToOffset({ offset: 0, animated: false });
+    };
+
+    // Sorted once per sort change; typing in the search box only filters, which keeps the order.
+    const sort = prefs?.sort;
+    const sorted = useMemo(() => (songs && sort ? sortLibrarySongs(songs, sort) : []), [songs, sort]);
+    const visible = useMemo(() => (prefs ? filterLibrarySongs(sorted, prefs.filter, query) : []), [sorted, prefs, query]);
+    const sections = useMemo(() => (sort ? visible.map((s) => songSection(s, sort)) : []), [visible, sort]);
+    const jumpBar = useJumpBar(listRef, sections);
 
     const handleSelectSong = async (songInfo: SongDetails) => {
         await MediaManager.playSpecificSong(songInfo.song.songId);
     };
 
-    const filterSongs = (search: string) => {
-        if (search === "") {
-            setFilteredSongs(songs);
-            return;
-        }
-        const q = search.toLowerCase();
-        setFilteredSongs(
-            songs.filter(
-                (x) => x.song.name.toLowerCase().includes(q) || x.artists.map((y) => y.name).join(", ").toLowerCase().includes(q),
-            ),
-        );
-    };
+    const sortLabel = SONG_SORTS.find((s) => s.value === prefs?.sort)?.label ?? "";
+    const loading = songs === null || prefs === null;
 
     return (
         <Screen>
             <View style={{ flex: 1, paddingBottom: totalPlayerBarHeight }}>
-                <Text variant="screenTitle" style={{ marginTop: theme.space.md, marginBottom: theme.space.md }}>
-                    Songs
-                </Text>
+                <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginTop: theme.space.md, marginBottom: theme.space.md }}>
+                    <Text variant="screenTitle">Songs</Text>
+                    <Pressable
+                        onPress={() => setSortOpen(true)}
+                        accessibilityRole="button"
+                        accessibilityLabel={`Sort: ${sortLabel}`}
+                        disabled={loading}
+                        style={({ pressed }) => ({
+                            flexDirection: "row",
+                            alignItems: "center",
+                            gap: theme.space.xs,
+                            paddingVertical: theme.space.sm,
+                            paddingHorizontal: theme.space.md,
+                            borderRadius: theme.radius.pill,
+                            borderWidth: 1,
+                            borderColor: theme.color.line,
+                            backgroundColor: theme.color.surface,
+                            opacity: pressed ? 0.7 : 1,
+                        })}
+                    >
+                        <Ionicons name="swap-vertical" size={16} color={theme.color.textMuted} />
+                        <Text variant="label" color="textMuted">
+                            {sortLabel}
+                        </Text>
+                    </Pressable>
+                </View>
                 <TextField
                     placeholder="Search songs or artists"
-                    onChangeText={filterSongs}
+                    value={query}
+                    onChangeText={setQuery}
                     autoCapitalize="none"
                     autoCorrect={false}
-                    style={{ marginBottom: theme.space.md }}
+                    style={{ marginBottom: theme.space.sm }}
                 />
-                <SongList
-                    songs={filteredSongs}
-                    onSelectSong={handleSelectSong}
-                    onShowInfo={(s) => router.push({ pathname: "/song/[id]", params: { id: s.song.songId } })}
-                />
+                <View>
+                    <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: theme.space.sm, paddingVertical: theme.space.xs }}>
+                        {SONG_FILTERS.map((f) => (
+                            <Chip
+                                key={f.value}
+                                label={f.label}
+                                state={prefs?.filter === f.value ? "selected" : "idle"}
+                                onPress={() => prefs && updatePrefs({ ...prefs, filter: f.value })}
+                            />
+                        ))}
+                    </ScrollView>
+                </View>
+                <Text variant="caption" color="textFaint" style={{ marginTop: theme.space.sm, marginBottom: theme.space.xs }}>
+                    {loading ? " " : `${visible.length.toLocaleString()} song${visible.length === 1 ? "" : "s"}`}
+                </Text>
+                <View style={{ flex: 1, flexDirection: "row" }}>
+                    <View style={{ flex: 1 }}>
+                        <SongList
+                            listRef={listRef}
+                            songs={visible}
+                            onSelectSong={handleSelectSong}
+                            onShowInfo={(s) => router.push({ pathname: "/song/[id]", params: { id: s.song.songId } })}
+                            ListEmptyComponent={
+                                loading ? null : (
+                                    <Text variant="body" color="textFaint" style={{ marginTop: theme.space.md }}>
+                                        {query.trim() !== "" ? "No songs match your search." : EMPTY_TEXT[prefs?.filter ?? "all"]}
+                                    </Text>
+                                )
+                            }
+                        />
+                    </View>
+                    {jumpBar.show ? <AlphabetBar available={jumpBar.available} onSelect={jumpBar.jumpTo} /> : null}
+                </View>
             </View>
+            {prefs ? (
+                <OptionSheet
+                    visible={sortOpen}
+                    title="Sort songs by"
+                    options={SONG_SORTS}
+                    selected={prefs.sort}
+                    onSelect={(sort) => updatePrefs({ ...prefs, sort })}
+                    onClose={() => setSortOpen(false)}
+                />
+            ) : null}
             <PlayerBar />
         </Screen>
     );

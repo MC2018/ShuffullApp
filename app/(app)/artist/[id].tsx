@@ -12,6 +12,7 @@ import { SongFilters, SongFilterType } from "@/app/types/SongFilters";
 import { SongDetails } from "@/app/services/db/types";
 import { MediaManager } from "@/app/services/media-manager";
 import { Button, IconButton, Screen, Text, TextField } from "@/app/components/ui";
+import ArtistArt from "@/app/components/art/ArtistArt";
 import { useTheme } from "@/app/theme";
 import { log } from "@/app/tools/log";
 
@@ -21,6 +22,7 @@ export default function ArtistScreen() {
     const { id: artistId } = useLocalSearchParams<{ id: string }>();
     const [artist, setArtist] = useState<Artist | null>(null);
     const [songs, setSongs] = useState<SongDetails[]>([]);
+    const [coverHashes, setCoverHashes] = useState<string[]>([]);
     const [query, setQuery] = useState("");
     const db = useDb();
     const userId = useCurrentUser();
@@ -32,6 +34,7 @@ export default function ArtistScreen() {
         (async () => {
             setArtist((await DbQueries.getArtist(db, artistId)) ?? null);
             setSongs(await DbQueries.getSongDetailsByArtist(db, userId, artistId));
+            setCoverHashes((await DbQueries.getLibraryArtists(db, userId, artistId))[0]?.coverHashes ?? []);
         })().catch((e) => log.warn("artist", "Loading the artist failed.", e));
     }, [db, userId, artistId]);
 
@@ -62,12 +65,17 @@ export default function ArtistScreen() {
                 <View style={{ flexDirection: "row", alignItems: "center", marginTop: theme.space.md }}>
                     <IconButton name="chevron-back" size={24} color={theme.color.textMuted} onPress={() => router.back()} accessibilityLabel="Back" />
                 </View>
-                <Text variant="screenTitle" numberOfLines={1} style={{ marginTop: theme.space.xs }}>
-                    {artist?.name ?? "Artist"}
-                </Text>
-                <Text variant="caption" color="textFaint" style={{ marginTop: 2, marginBottom: theme.space.md }}>
-                    {songs.length} song{songs.length === 1 ? "" : "s"}
-                </Text>
+                <View style={{ flexDirection: "row", alignItems: "center", gap: theme.space.md, marginTop: theme.space.xs, marginBottom: theme.space.md }}>
+                    <ArtistArt coverHashes={coverHashes} size={96} />
+                    <View style={{ flex: 1, minWidth: 0 }}>
+                        <Text variant="screenTitle" numberOfLines={2}>
+                            {artist?.name ?? "Artist"}
+                        </Text>
+                        <Text variant="caption" color="textFaint" style={{ marginTop: 2 }}>
+                            {songs.length} song{songs.length === 1 ? "" : "s"}
+                        </Text>
+                    </View>
+                </View>
                 <Button label="Play" icon="play" onPress={playArtist} style={{ marginBottom: theme.space.md }} />
                 <TextField
                     placeholder="Search in artist"

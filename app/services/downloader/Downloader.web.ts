@@ -74,7 +74,7 @@ export class Downloader extends DownloadQueueRunner {
         return songFileName(song);
     }
 
-    public static generateAlbumArtFileName(song: Song) {
+    public static generateAlbumArtFileName(song: { fileHash: string }) {
         return albumArtFileName(song);
     }
 
@@ -86,7 +86,7 @@ export class Downloader extends DownloadQueueRunner {
         return mediaBridge() ? localMediaUri(pageOrigin(), "music", Downloader.generateSongFileName(song)) : "";
     }
 
-    public static generateLocalAlbumArtUri(song: Song) {
+    public static generateLocalAlbumArtUri(song: { fileHash: string }) {
         return mediaBridge() ? localMediaUri(pageOrigin(), "albumart", Downloader.generateAlbumArtFileName(song)) : "";
     }
 
@@ -104,7 +104,7 @@ export class Downloader extends DownloadQueueRunner {
         }
     }
 
-    public static async generateServerAlbumArtUrl(song: Song) {
+    public static async generateServerAlbumArtUrl(song: { fileHash: string }) {
         const hostAddress = await AsyncStorage.getItem(STORAGE_KEYS.HOST_ADDRESS);
         return `${hostAddress ?? ""}/albumart/${Downloader.generateAlbumArtFileName(song)}`;
     }
@@ -116,7 +116,7 @@ export class Downloader extends DownloadQueueRunner {
     }
 
     /** The song's album art as an image source: the desktop store's copy if there is one, else the server's. */
-    public static async resolveAlbumArt(song: Song): Promise<{ uri: string }> {
+    public static async resolveAlbumArt(song: { fileHash: string }): Promise<{ uri: string }> {
         const localUri = Downloader.generateLocalAlbumArtUri(song);
         if (await Downloader.fileExists(localUri)) {
             return { uri: localUri };
