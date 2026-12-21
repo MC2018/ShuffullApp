@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
-import { formatPlaybackTime, progressFraction, scrubTarget } from "@/app/tools/playerBarScrub";
+import { fireHold, moveHold, progressFraction, releaseHold, scrubTarget, startHold } from "@/app/tools/playerBarScrub";
+import { formatPlaybackTime } from "@/app/tools/playbackTime";
 
 describe("progressFraction", () => {
     it("is the share of the song played", () => {
@@ -39,6 +40,61 @@ describe("scrubTarget", () => {
 
     it("lands on 0 when the length isn't known", () => {
         expect(scrubTarget(60, 80, 250, 0)).toBe(0);
+    });
+});
+
+describe("a press on the song area", () => {
+    const TRACK = 200;
+
+    it("opens Now Playing on a quick tap", () => {
+        expect(releaseHold(startHold(50, 10), 50, TRACK, "a")).toEqual({ kind: "open" });
+    });
+
+    it("still counts as a tap after a small wobble", () => {
+        const { hold } = moveHold(startHold(50, 10), 56, 14, TRACK);
+        expect(hold.cancelled).toBe(false);
+        expect(releaseHold(hold, 56, TRACK, "a")).toEqual({ kind: "open" });
+    });
+
+    it("does nothing at all after a swipe, even if the hold time then passes", () => {
+        const { hold } = moveHold(startHold(50, 10), 50, 40, TRACK);
+        expect(hold.cancelled).toBe(true);
+        const fired = fireHold(hold, 30, 200, "a");
+        expect(fired.scrub).toBeUndefined();
+        expect(releaseHold(fired, 50, TRACK, "a")).toEqual({ kind: "nothing" });
+    });
+
+    it("scrubs from where the song was when the hold fired, with no jump", () => {
+        const fired = fireHold(startHold(50, 10), 30, 200, "a");
+        const still = moveHold(fired, 50, 10, TRACK);
+        expect(still.scrubAt).toBe(30);
+        const slid = moveHold(still.hold, 100, 30, TRACK);
+        expect(slid.scrubAt).toBe(80);
+        expect(releaseHold(slid.hold, 100, TRACK, "a")).toEqual({ kind: "seek", to: 80 });
+    });
+
+    it("measures the drag from where the finger rested when the hold fired", () => {
+        const { hold } = moveHold(startHold(50, 10), 58, 10, TRACK);
+        const fired = fireHold(hold, 30, 200, "a");
+        expect(moveHold(fired, 58, 10, TRACK).scrubAt).toBe(30);
+    });
+
+    it("moves freely once scrubbing: no swipe cancel past the tolerance", () => {
+        const fired = fireHold(startHold(50, 10), 30, 200, "a");
+        const { hold, scrubAt } = moveHold(fired, 50, 200, TRACK);
+        expect(hold.cancelled).toBe(false);
+        expect(scrubAt).toBe(30);
+    });
+
+    it("falls back to a tap when the song's length isn't known", () => {
+        const fired = fireHold(startHold(50, 10), 30, 0, "a");
+        expect(fired.scrub).toBeUndefined();
+        expect(releaseHold(fired, 150, TRACK, "a")).toEqual({ kind: "open" });
+    });
+
+    it("seeks nothing when the song changed mid-hold", () => {
+        const fired = fireHold(startHold(50, 10), 30, 200, "a");
+        expect(releaseHold(fired, 100, TRACK, "b")).toEqual({ kind: "nothing" });
     });
 });
 

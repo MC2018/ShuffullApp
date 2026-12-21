@@ -12,3 +12,4 @@ export { default as Divider } from "./Divider";
 export { default as MarqueeText } from "./MarqueeText";
 export { default as OptionSheet } from "./OptionSheet";
 export { default as AlphabetBar } from "./AlphabetBar";
+export { useScreenFocused } from "./useScreenFocused";

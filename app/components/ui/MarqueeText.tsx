@@ -1,9 +1,9 @@
-import { useContext, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { AccessibilityInfo, Animated, Easing, LayoutChangeEvent, StyleProp, StyleSheet, View, ViewStyle } from "react-native";
-import { NavigationContext } from "@react-navigation/native";
 import { ColorToken, TypographyVariant } from "@/app/theme";
 import Text from "./Text";
 import { MARQUEE_GAP_PX, planMarquee } from "./marqueePlan";
+import { useScreenFocused } from "./useScreenFocused";
 
 interface Props {
     children: string;
@@ -106,26 +106,6 @@ function useReduceMotion(): boolean {
         };
     }, []);
     return reduce;
-}
-
-// Whether the enclosing screen is the focused one. Outside any navigator it counts as focused, so the
-// component also works where useIsFocused would throw.
-function useScreenFocused(): boolean {
-    const navigation = useContext(NavigationContext);
-    const [focused, setFocused] = useState(() => navigation?.isFocused() ?? true);
-    useEffect(() => {
-        if (!navigation) {
-            return;
-        }
-        setFocused(navigation.isFocused());
-        const offFocus = navigation.addListener("focus", () => setFocused(true));
-        const offBlur = navigation.addListener("blur", () => setFocused(false));
-        return () => {
-            offFocus();
-            offBlur();
-        };
-    }, [navigation]);
-    return focused;
 }
 
 const styles = StyleSheet.create({

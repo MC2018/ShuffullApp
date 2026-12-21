@@ -10,11 +10,12 @@ import { Song } from "@/app/services/db/models";
 import { Downloader } from "@/app/services/downloader/Downloader";
 import { SongDetails } from "@/app/services/db/types";
 import { MediaManager } from "@/app/services/media-manager";
-import { AlbumArt, IconButton, MarqueeText, Text } from "@/app/components/ui";
+import { AlbumArt, IconButton, MarqueeText, Text, useScreenFocused } from "@/app/components/ui";
 import { useTheme } from "@/app/theme";
 import { useServerReachability } from "@/app/services/connectivity/serverReachability";
 import VolumeControl from "@/app/components/music-control/molecules/VolumeControl";
-import { formatPlaybackTime, HOLD_MOVE_TOLERANCE_PX, HOLD_TO_SCRUB_MS, progressFraction, scrubTarget } from "@/app/tools/playerBarScrub";
+import { fireHold, Hold, HOLD_TO_SCRUB_MS, moveHold, progressFraction, releaseHold, startHold } from "@/app/tools/playerBarScrub";
+import { formatPlaybackTime } from "@/app/tools/playbackTime";
 
 const defaultArt: ImageURISource = require("@/assets/images/default-album-art.jpg");
 
@@ -43,20 +44,19 @@ const buttonWidth = 40;
 // (the progress poll runs once a second, so without this the line would flick back for a moment).
 const SEEK_SETTLE_MS = 1_500;
 
-interface Hold {
-    startX: number;
-    startY: number;
-    // The finger's latest x, so the drag is measured from where it rested when the hold fired: no jump on the
-    // first move.
-    lastX: number;
-    // The finger moved too far before the hold fired: it's a swipe, so it neither scrubs nor opens Now Playing.
-    cancelled: boolean;
-    // Set once the hold fired: where the song was then, which the drag moves away from, from the finger's x then.
-    scrubFrom?: number;
-    scrubX?: number;
-    // The song the scrub is for. If the player moves on mid-hold, letting go seeks nothing.
-    songId?: string;
-    timer?: ReturnType<typeof setTimeout>;
+// How far into the song: a thin line along the bar's bottom edge, clipped to its rounded corners. Its own component so
+// the once-a-second progress poll re-renders only the line, and only while it is on screen (see PlayerBar).
+function ProgressLine({ settlingAt, radius }: { settlingAt: number | null; radius: number }) {
+    const theme = useTheme();
+    // Native skips the poll while the app is in the background: nobody sees the line there.
+    const { position, duration } = useProgress(1000, false);
+    const fraction = progressFraction(settlingAt ?? position, duration);
+    return (
+        <View pointerEvents="none" style={{ ...StyleSheet.absoluteFillObject, borderRadius: radius, overflow: "hidden" }}>
+            <View style={{ position: "absolute", left: 0, right: 0, bottom: 0, height: 2, backgroundColor: theme.color.line }} />
+            <View style={{ position: "absolute", left: 0, bottom: 0, height: 2, width: `${fraction * 100}%`, backgroundColor: theme.color.accent }} />
+        </View>
+    );
 }
 
 // Persistent mini-player. On tab screens it sits just above the tab bar (which already reserves the nav-bar
@@ -75,15 +75,19 @@ export default function PlayerBar({ floating = false }: { floating?: boolean }) 
     const isOffline = useServerReachability((state) => state.reachability === "unreachable");
     const [songInfo, setSongInfo] = useState<SongDetails | null>(null);
     const [albumArt, setAlbumArt] = useState<ArtSource>(defaultArt);
-    // Only while the app is in front: nobody sees the line in the background, so don't poll the player there.
-    const { position, duration } = useProgress(1000, false);
-    // Where a scrub would land right now, while one is in progress.
-    const [scrubPosition, setScrubPosition] = useState<number | null>(null);
+    // Every screen mounts its own bar and visited screens stay mounted, so only the focused screen's bar shows progress.
+    const screenFocused = useScreenFocused();
+    // While a scrub is in progress: where it would land right now, and the song's length.
+    const [scrub, setScrub] = useState<{ at: number; duration: number } | null>(null);
     const [settlingAt, setSettlingAt] = useState<number | null>(null);
     const hold = useRef<Hold | null>(null);
+    const holdTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+    // Bumped by each new press, so a late answer from the player for an older press is ignored.
+    const holdGen = useRef(0);
     const trackWidth = useRef(0);
-    const progress = useRef({ position, duration, songId });
-    progress.current = { position, duration, songId };
+    const songArea = useRef<View>(null);
+    const playingSongId = useRef(songId);
+    playingSongId.current = songId;
 
     useEffect(() => {
         if (settlingAt == null) {
@@ -94,7 +98,7 @@ export default function PlayerBar({ floating = false }: { floating?: boolean }) 
     }, [settlingAt]);
 
     // A hold still pending when the bar goes away must not fire into an unmounted component.
-    useEffect(() => () => clearTimeout(hold.current?.timer), []);
+    useEffect(() => () => clearTimeout(holdTimer.current), []);
 
     useEffect(() => {
         // Never rejects: everything in it that can fail is caught inside.
@@ -121,70 +125,87 @@ export default function PlayerBar({ floating = false }: { floating?: boolean }) 
         await MediaManager.togglePlayback();
     };
 
+    const openNowPlaying = () => router.push("/now-playing");
+
     // Tap the song to open Now Playing; press and hold it to scrub (ShuffullApp#255). Built on the plain responder
-    // system rather than a Pressable, which can't report the finger's movement after a long press. The buttons are
-    // Pressables nested inside the bar, so they take their own touches first and holding one never scrubs.
+    // system rather than a Pressable, which can't report the finger's movement after a long press. The buttons sit
+    // outside this responder, so holding one never scrubs. What each touch means is decided in playerBarScrub.ts.
     const endHold = () => {
-        clearTimeout(hold.current?.timer);
+        clearTimeout(holdTimer.current);
         hold.current = null;
-        setScrubPosition(null);
+        setScrub(null);
     };
 
     const onGrant = (e: GestureResponderEvent) => {
         const { pageX, pageY } = e.nativeEvent;
-        const h: Hold = { startX: pageX, startY: pageY, lastX: pageX, cancelled: false };
-        h.timer = setTimeout(() => {
-            const { position: now, duration: length, songId: playing } = progress.current;
-            // A song whose length isn't known yet has nothing to scrub through; letting go then just opens it.
-            if (hold.current === h && !h.cancelled && length > 0) {
-                h.scrubFrom = now;
-                h.scrubX = h.lastX;
-                h.songId = playing;
-                setScrubPosition(now);
-            }
+        const gen = ++holdGen.current;
+        hold.current = startHold(pageX, pageY);
+        holdTimer.current = setTimeout(() => {
+            MediaManager.getProgress()
+                .then(({ position, duration }) => {
+                    if (holdGen.current !== gen || hold.current == null) {
+                        return;
+                    }
+                    hold.current = fireHold(hold.current, position, duration, playingSongId.current);
+                    const fired = hold.current.scrub;
+                    if (fired != null) {
+                        setScrub({ at: fired.from, duration: fired.duration });
+                    }
+                })
+                // No position to start from: the press stays a plain tap.
+                .catch(() => {});
         }, HOLD_TO_SCRUB_MS);
-        hold.current = h;
     };
 
     const onMove = (e: GestureResponderEvent) => {
-        const h = hold.current;
-        if (h == null || h.cancelled) {
+        if (hold.current == null) {
             return;
         }
-        const { pageX, pageY } = e.nativeEvent;
-        h.lastX = pageX;
-        if (h.scrubFrom == null) {
-            if (Math.hypot(pageX - h.startX, pageY - h.startY) > HOLD_MOVE_TOLERANCE_PX) {
-                h.cancelled = true;
-                clearTimeout(h.timer);
-            }
-            return;
+        const { hold: next, scrubAt } = moveHold(hold.current, e.nativeEvent.pageX, e.nativeEvent.pageY, trackWidth.current);
+        hold.current = next;
+        if (scrubAt != null && next.scrub != null) {
+            setScrub({ at: scrubAt, duration: next.scrub.duration });
         }
-        setScrubPosition(scrubTarget(h.scrubFrom, pageX - (h.scrubX ?? h.startX), trackWidth.current, progress.current.duration));
     };
 
     const onRelease = (e: GestureResponderEvent) => {
         const h = hold.current;
         endHold();
-        if (h == null || h.cancelled) {
+        if (h == null) {
             return;
         }
-        if (h.scrubFrom == null) {
-            router.push("/now-playing");
-            return;
+        const outcome = releaseHold(h, e.nativeEvent.pageX, trackWidth.current, playingSongId.current);
+        if (outcome.kind === "open") {
+            openNowPlaying();
+        } else if (outcome.kind === "seek") {
+            setSettlingAt(outcome.to);
+            // A seek the player refuses just leaves the song where it was; stop showing the target then.
+            MediaManager.seekTo(outcome.to).catch(() => setSettlingAt(null));
         }
-        if (h.songId !== progress.current.songId) {
-            return;
-        }
-        const target = scrubTarget(h.scrubFrom, e.nativeEvent.pageX - (h.scrubX ?? h.startX), trackWidth.current, progress.current.duration);
-        setSettlingAt(target);
-        // A seek the player refuses just leaves the song where it was; stop showing the target then.
-        MediaManager.seekTo(target).catch(() => setSettlingAt(null));
     };
 
     const onTrackLayout = (e: LayoutChangeEvent) => {
         trackWidth.current = e.nativeEvent.layout.width;
     };
+
+    // On web and desktop the song area is a tab stop (it is a button), so Enter and Space open Now Playing, as the
+    // Pressable it replaced did: the responder system only hears pointers. Keyed on hasSong because the bar renders
+    // nothing, so there is no node yet, until the song has loaded.
+    const hasSong = songInfo != null;
+    useEffect(() => {
+        const node = songArea.current as unknown as HTMLElement | null;
+        if (Platform.OS !== "web" || node == null || typeof node.addEventListener !== "function") {
+            return;
+        }
+        const onKey = (e: KeyboardEvent) => {
+            if (e.key === "Enter" || e.key === " ") {
+                e.preventDefault();
+                router.push("/now-playing");
+            }
+        };
+        node.addEventListener("keydown", onKey);
+        return () => node.removeEventListener("keydown", onKey);
+    }, [hasSong]);
 
     if (songInfo == null) {
         return null;
@@ -202,8 +223,7 @@ export default function PlayerBar({ floating = false }: { floating?: boolean }) 
         caption = `Offline · ${caption}`;
     }
 
-    const lineFraction = progressFraction(settlingAt ?? position, duration);
-    const scrubFraction = progressFraction(scrubPosition ?? 0, duration);
+    const scrubFraction = scrub == null ? 0 : progressFraction(scrub.at, scrub.duration);
     const innerRadius = theme.radius.lg - 1;
 
     return (
@@ -232,19 +252,19 @@ export default function PlayerBar({ floating = false }: { floating?: boolean }) 
                 pointerEvents="none"
                 style={{ ...StyleSheet.absoluteFillObject, borderRadius: theme.radius.lg, backgroundColor: theme.color.surfaceAlt }}
             />
-            {/* How far into the song: a thin line along the bottom edge, clipped to the bar's rounded corners. */}
-            <View pointerEvents="none" style={{ ...StyleSheet.absoluteFillObject, borderRadius: innerRadius, overflow: "hidden" }}>
-                <View style={{ position: "absolute", left: 0, right: 0, bottom: 0, height: 2, backgroundColor: theme.color.line }} />
-                <View style={{ position: "absolute", left: 0, bottom: 0, height: 2, width: `${lineFraction * 100}%`, backgroundColor: theme.color.accent }} />
-            </View>
+            {screenFocused ? <ProgressLine settlingAt={settlingAt} radius={innerRadius} /> : null}
             <View
+                ref={songArea}
                 style={{ flexDirection: "row", alignItems: "center", gap: theme.space.sm, flex: 1, minWidth: 0, ...(Platform.OS === "web" ? { userSelect: "none" } : null) }}
                 accessibilityRole="button"
                 accessibilityLabel={`${songInfo.song.name}. Open Now Playing`}
                 accessibilityHint="Hold and slide to move through the song"
+                // Screen readers activate it without a touch, so it needs its own way to open Now Playing.
+                accessibilityActions={[{ name: "activate" }]}
+                onAccessibilityAction={(e) => e.nativeEvent.actionName === "activate" && openNowPlaying()}
                 onStartShouldSetResponder={() => true}
                 // Once scrubbing, keep the finger: a parent that wants the gesture mid-scrub doesn't get it.
-                onResponderTerminationRequest={() => hold.current?.scrubFrom == null}
+                onResponderTerminationRequest={() => hold.current?.scrub == null}
                 onResponderGrant={onGrant}
                 onResponderMove={onMove}
                 onResponderRelease={onRelease}
@@ -271,7 +291,7 @@ export default function PlayerBar({ floating = false }: { floating?: boolean }) 
             </View>
             {/* While held, the bar turns into a slider: where the song will be, and its length. It covers the buttons
                 too, which can't be pressed mid-scrub anyway: the held finger is the bar's. */}
-            {scrubPosition != null ? (
+            {scrub != null ? (
                 <View
                     pointerEvents="none"
                     style={{ ...StyleSheet.absoluteFillObject, borderRadius: innerRadius, overflow: "hidden", backgroundColor: theme.color.bg }}
@@ -287,7 +307,7 @@ export default function PlayerBar({ floating = false }: { floating?: boolean }) 
                         }}
                     >
                         <Text variant="caption" color="textPrimary" style={styles.scrubTime}>
-                            {formatPlaybackTime(scrubPosition)}
+                            {formatPlaybackTime(scrub.at)}
                         </Text>
                         <View onLayout={onTrackLayout} style={{ flex: 1, height: 16, justifyContent: "center" }}>
                             <View style={{ height: 4, borderRadius: 2, backgroundColor: theme.color.lineStrong }} />
@@ -314,7 +334,7 @@ export default function PlayerBar({ floating = false }: { floating?: boolean }) 
                             />
                         </View>
                         <Text variant="caption" color="textMuted" style={styles.scrubTime}>
-                            {formatPlaybackTime(duration)}
+                            {formatPlaybackTime(scrub.duration)}
                         </Text>
                     </View>
                 </View>
