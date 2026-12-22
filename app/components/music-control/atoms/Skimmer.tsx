@@ -4,15 +4,7 @@ import Slider from "@react-native-community/slider";
 import { MediaManager } from "@/app/services/media-manager";
 import { useTheme } from "@/app/theme";
 import Text from "@/app/components/ui/Text";
-
-function fmt(seconds: number): string {
-    if (!isFinite(seconds) || seconds < 0) {
-        seconds = 0;
-    }
-    const m = Math.floor(seconds / 60);
-    const s = Math.floor(seconds % 60);
-    return `${m}:${s.toString().padStart(2, "0")}`;
-}
+import { formatPlaybackTime } from "@/app/tools/playbackTime";
 
 interface Props {
     showTimes?: boolean;
@@ -48,11 +40,11 @@ export default function Skimmer({ showTimes = false, inline = false }: Props) {
         return (
             <View style={{ width: "100%", flexDirection: "row", alignItems: "center", gap: theme.space.sm }}>
                 <Text variant="caption" color="textFaint" style={{ ...time, textAlign: "right" }}>
-                    {fmt(position)}
+                    {formatPlaybackTime(position)}
                 </Text>
                 {slider}
                 <Text variant="caption" color="textFaint" style={time}>
-                    {fmt(duration)}
+                    {formatPlaybackTime(duration)}
                 </Text>
             </View>
         );
@@ -64,10 +56,10 @@ export default function Skimmer({ showTimes = false, inline = false }: Props) {
             {showTimes ? (
                 <View style={{ flexDirection: "row", justifyContent: "space-between", marginTop: -2 }}>
                     <Text variant="caption" color="textFaint">
-                        {fmt(position)}
+                        {formatPlaybackTime(position)}
                     </Text>
                     <Text variant="caption" color="textFaint">
-                        {fmt(duration)}
+                        {formatPlaybackTime(duration)}
                     </Text>
                 </View>
             ) : null}

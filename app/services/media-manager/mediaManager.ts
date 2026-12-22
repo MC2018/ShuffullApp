@@ -1037,6 +1037,12 @@ export async function getPosition() {
     return progress.position;
 }
 
+// Where the current song is and how long it is, read once (the player bar's hold-to-scrub starts from it).
+export async function getProgress(): Promise<{ position: number; duration: number }> {
+    const { position, duration } = await TrackPlayer.getProgress();
+    return { position, duration };
+}
+
 export async function addToQueue(songId: string) {
     // Confirms that the song id exists
     const song = await DbQueries.getSong(db, songId);
