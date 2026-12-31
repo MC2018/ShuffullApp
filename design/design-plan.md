@@ -186,7 +186,8 @@ preference toward Loved tracks.* Filters only narrow it.
 1. Big **Start a Jam** button + a live pool estimate (e.g. "≈ 2,140 songs in this jam").
 2. **Languages** chips with an **Any of these / Only these** switch. Any is include/exclude;
    Only plays a song only if every language it's tagged with is picked (`languagesOnly`, so
-   "only English" keeps out English + Japanese songs). Switching to Only picks Instrumental.
+   "only English" keeps out English + Japanese songs). Switching to Only picks nothing by itself:
+   songs without lyrics play only if Instrumental is picked.
 3. **Mood** chips (new dimension — see §10).
 4. **Heaviness** slider (soft → heavy).
 5. **Include / Exclude** rows for Genres, Artists, Decades (friendly add +
