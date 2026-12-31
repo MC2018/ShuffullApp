@@ -20,8 +20,9 @@ type FilteredSongs = {
 };
 
 /**
- * FROM and WHERE for every song these filters let the shuffle play (`s` is the song, `us` the user's row for it).
- * Shared by the pool and the count, so the number a jam shows can't drift from what it plays.
+ * FROM and WHERE for every song these filters let the shuffle play. `s` is the song. `us` is any account's row for it,
+ * since the join is by song alone, so a song can come back once per account on this device. Shared by the pool, the
+ * unfiltered pick and the count, so the number a jam shows can't drift from what it plays.
  *
  * Note on the interpolations below: a placeholder in a drizzle `sql` template BINDS A PARAMETER — it does not
  * splice SQL text. Every condition here therefore interpolates NUMBERS and compares them (`0 = 1` / `1 = 1`),
@@ -253,7 +254,7 @@ export async function getFilteredSong(db: GenericDb, userId: string, songFilters
 
 /** How many songs these filters let the shuffle play, past the pool's 500-song cap. */
 export async function countFilteredSongs(db: GenericDb, userId: string, songFilters: SongFilters): Promise<number> {
-    // DISTINCT: user_songs is joined by song alone, so a second account's row would count the song twice.
+    // DISTINCT: one song can come back once per account (see fromFilteredSongs).
     const rows = await db.all<{ songCount: number }>(sql`
         SELECT COUNT(DISTINCT s.song_id) AS songCount
         ${fromFilteredSongs(userId, songFilters)}
@@ -507,28 +508,18 @@ export async function backfillSongFields(db: GenericDb, songs: { songId: string;
     }
 }
 
-// A random song of the whole library, for the shuffle with no scope set. Never one the user hid as a duplicate.
+/**
+ * A random song of the whole library, for the shuffle with no filter set (an unfiltered jam included). Under the same
+ * rules as the filtered pool: never one the user disliked or hid as a duplicate, nor an audition song.
+ */
 export async function getRandomSongId(db: GenericDb, userId: string): Promise<string | undefined> {
-    const visible = notHiddenAsDuplicate(userId, songTable.songId);
-    const songCount = (await db.select({
-        count: sql<number>`COUNT(*)`.as("count"),
-    }).from(songTable).where(visible))[0].count;
-    const randomSongIndex = Math.floor(songCount * Math.random());
-    
-    const song = await db
-        .select({
-            songId: songTable.songId
-        })
-        .from(songTable)
-        .where(visible)
-        .offset(randomSongIndex)
-        .limit(1);
-
-    if (!song.length) {
-        return undefined;
-    }
-
-    return song[0].songId;
+    const rows = await db.all<{ songId: string }>(sql`
+        SELECT s.song_id AS songId
+        ${fromFilteredSongs(userId, new SongFilters())}
+        ORDER BY RANDOM()
+        LIMIT 1
+    `);
+    return namedRows<{ songId: string }>(rows, ["songId"])[0]?.songId;
 }
 
 export async function getRandomSongIdByPlaylist(db: GenericDb, playlistId: string): Promise<string | undefined> {

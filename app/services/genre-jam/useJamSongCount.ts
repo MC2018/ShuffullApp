@@ -22,7 +22,7 @@ export function useJamSongCount(db: GenericDb, userId: string, jam: GenreJam | n
             }
             let cancelled = false;
             const timer = setTimeout(() => {
-                const filters = Object.assign(new SongFilters(), JSON.parse(filtersJson));
+                const filters: SongFilters = Object.assign(new SongFilters(), JSON.parse(filtersJson));
                 DbQueries.countFilteredSongs(db, userId, filters)
                     .then((n) => {
                         if (!cancelled) {

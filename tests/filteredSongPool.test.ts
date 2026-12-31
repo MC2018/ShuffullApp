@@ -137,6 +137,16 @@ describe("scoped next-song pool", () => {
         expect(["s1", "s2", "s3"]).toContain(songId);
     });
 
+    it("with no scope, a disliked or audition song is never the pick (ShuffullApp#258)", async () => {
+        sqlite.exec(`
+            INSERT INTO user_songs (user_id, song_id, last_played, version, like_status) VALUES ('u','s1',0,0,3);
+            UPDATE songs SET exploratory = 1 WHERE song_id = 's2'`);
+        for (let i = 0; i < 20; i++) {
+            expect(await getRandomSongId(db, USER)).toBe("s3");
+        }
+        expect(await countFilteredSongs(db, USER, new SongFilters())).toBe(1);
+    });
+
     // ShuffullApp#219: a duplicate the user hid leaves the shuffle at once, for that user only, and comes back on undo.
     describe("songs hidden as duplicates", () => {
         function hide(reportId: string, hiddenSongId: string, status: string, userId = USER) {
