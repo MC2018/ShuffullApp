@@ -17,13 +17,18 @@ const langs = (en: FilterItem["status"], ja: FilterItem["status"], inst: FilterI
 ];
 
 describe("switching the Languages section between Any and Only", () => {
-    it("to Only: Instrumental is picked for you, picks stay, and excludes are dropped", () => {
+    it("to Only: picks stay, excludes are dropped, and Instrumental is not picked for you", () => {
         expect(switchLanguageMode(langs("include", "exclude"), true, EMPTY_SWITCH_MEMO).items).toEqual(
-            langs("include", "none", "include"),
+            langs("include", "none", "none"),
         );
     });
 
-    it("to Only and straight back: the jam is as it was, not instrumentals only", () => {
+    it("to Only: an Instrumental the user picked stays picked", () => {
+        const picked = langs("none", "include", "include");
+        expect(switchLanguageMode(picked, true, EMPTY_SWITCH_MEMO).items).toEqual(picked);
+    });
+
+    it("to Only and straight back: the jam is as it was", () => {
         for (const before of [langs("none", "none"), langs("include", "exclude"), langs("none", "exclude", "exclude")]) {
             const only = switchLanguageMode(before, true, EMPTY_SWITCH_MEMO);
             expect(switchLanguageMode(only.items, false, only.memo).items).toEqual(before);
@@ -37,12 +42,12 @@ describe("switching the Languages section between Any and Only", () => {
     });
 
     it("back to Any: a chip tapped while in Only stays as the user left it", () => {
-        const only = switchLanguageMode(langs("include", "exclude"), true, EMPTY_SWITCH_MEMO);
-        // Tap Instrumental off and on again, and pick Japanese: both are now the user's choices.
+        const only = switchLanguageMode(langs("include", "exclude", "exclude"), true, EMPTY_SWITCH_MEMO);
+        // Tap Instrumental on and off again, and pick Japanese: both are now the user's choices, not excludes to restore.
         let items = tapLanguage(tapLanguage(only.items, "inst", true), "inst", true);
         items = tapLanguage(items, "ja", true);
         const memo = forgetSwitch(forgetSwitch(only.memo, "inst"), "ja");
-        expect(switchLanguageMode(items, false, memo).items).toEqual(langs("include", "include", "include"));
+        expect(switchLanguageMode(items, false, memo).items).toEqual(langs("include", "include", "none"));
     });
 
     it("back to Any from a jam saved in Only mode: picks stay exactly as they were", () => {
@@ -72,6 +77,10 @@ describe("the caption under the section", () => {
 
     it("spells out that mixed and untagged songs are skipped once a language is picked", () => {
         expect(languageNote(langs("include", "none"), true)).toMatch(/Mixed songs .* no language tag are skipped/);
+    });
+
+    it("says songs without lyrics need Instrumental picked", () => {
+        expect(languageNote(langs("none", "include"), true)).toMatch(/without lyrics play only if Instrumental is picked/);
     });
 });
 
