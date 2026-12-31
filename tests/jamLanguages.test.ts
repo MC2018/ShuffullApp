@@ -88,4 +88,15 @@ describe("the jam card summary", () => {
         expect(jamSummary(jam(false, ["en", "inst"]))).toBe("Tap to play");
         expect(jamSummary(jam(true, []))).toBe("Tap to play");
     });
+
+    it("leads with the song count once it's known, which replaces Tap to play (ShuffullApp#258)", async () => {
+        vi.doMock("expo-router", () => ({ router: { push: () => {} } }));
+        vi.doMock("@/app/services/media-manager", () => ({ MediaManager: {} }));
+        const { jamSummary } = await import("@/app/services/genre-jam");
+        const jam = (moodIds: string[]) => ({ whitelists: { moodIds } }) as unknown as GenreJam;
+
+        expect(jamSummary(jam(["m1", "m2"]), 1204)).toBe("1,204 songs · 2 moods");
+        expect(jamSummary(jam([]), 1)).toBe("1 song");
+        expect(jamSummary(jam([]), 0)).toBe("0 songs");
+    });
 });

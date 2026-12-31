@@ -7,7 +7,7 @@ import DbQueries from "@/app/services/db/queries";
 import PlayerBar, { totalPlayerBarHeight } from "@/app/components/music-control/organisms/PlayerBar";
 import { useDb } from "@/app/services/db/DbProvider";
 import { useCurrentUser } from "@/app/services/auth/CurrentUserProvider";
-import { jamSummary, launchJam } from "@/app/services/genre-jam";
+import { countJamSongs, jamSummary, launchJam } from "@/app/services/genre-jam";
 import { AlbumArt, Divider, IconButton, ListRow, Screen, SectionHeader, Text } from "@/app/components/ui";
 import { useTheme } from "@/app/theme";
 import { AuditionProgress } from "@/app/tools/audition";
@@ -23,6 +23,7 @@ import { log } from "@/app/tools/log";
 export default function LibraryScreen() {
     const [playlists, setPlaylists] = React.useState<Playlist[]>([]);
     const [jams, setJams] = React.useState<GenreJam[]>([]);
+    const [jamSongCounts, setJamSongCounts] = React.useState<Record<string, number>>({});
     const [isCurator, setIsCurator] = React.useState(false);
     const [cohortProgress, setCohortProgress] = React.useState<Record<string, AuditionProgress>>({});
     const userId = useCurrentUser();
@@ -59,7 +60,9 @@ export default function LibraryScreen() {
     }, [db, userId]);
 
     const loadJams = useCallback(async () => {
-        setJams(await DbQueries.getGenreJams(db, userId));
+        const loaded = await DbQueries.getGenreJams(db, userId);
+        setJams(loaded);
+        setJamSongCounts(await countJamSongs(db, userId, loaded));
     }, [db, userId]);
 
     // Songs the server flagged as "maybe drop this", from the last synced listen stats. Null until they've synced.
@@ -186,7 +189,7 @@ export default function LibraryScreen() {
                             <ListRow
                                 key={jam.genreJamId}
                                 title={jam.name}
-                                subtitle={jamSummary(jam)}
+                                subtitle={jamSummary(jam, jamSongCounts[jam.genreJamId])}
                                 left={jamSwatch}
                                 right={
                                     <View style={{ flexDirection: "row", alignItems: "center", gap: theme.space.xs }}>

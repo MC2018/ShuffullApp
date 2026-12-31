@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach } from "vitest";
 import Database from "better-sqlite3";
 import { drizzle } from "drizzle-orm/better-sqlite3";
 import type { GenericDb } from "@/app/services/db/GenericDb";
-import { getFilteredSong, getRandomSongId } from "@/app/services/db/queries/song";
+import { countFilteredSongs, getFilteredSong, getRandomSongId } from "@/app/services/db/queries/song";
 import { SongFilters, SongFilterType } from "@/app/types/SongFilters";
 
 const USER = "u";
@@ -411,6 +411,50 @@ describe("scoped next-song pool", () => {
 
         it("Only with no language picked filters nothing", async () => {
             expect(await poolOf(languageFilters([], true))).toEqual(await poolOf(new SongFilters()));
+        });
+    });
+
+    describe("how many songs a jam holds (ShuffullApp#258)", () => {
+        it("counts exactly the songs the filters let play: no disliked, hidden, audition or non-matching ones", async () => {
+            sqlite.exec(`
+                INSERT INTO songs (song_id, file_extension, file_hash, name, heaviness, exploratory) VALUES
+                    ('c-ok','mp3','c1','Plays',5,0), ('c-ok2','mp3','c2','Plays too',6,0),
+                    ('c-dis','mp3','c3','Disliked',5,0), ('c-hid','mp3','c4','Hidden duplicate',5,0),
+                    ('c-aud','mp3','c5','Audition',5,1), ('c-soft','mp3','c6','Too soft',1,0);
+                INSERT INTO user_songs (user_id, song_id, last_played, version, like_status) VALUES ('u','c-dis',0,0,3);
+                INSERT INTO song_duplicate_reports (report_id, user_id, song_id, kind, hidden_song_id, status, created_at)
+                    VALUES ('r1','u','c-hid','duplicate','c-hid','pending',0)`);
+            const filters = new SongFilters();
+            filters.heavinessMin = 4;
+            filters.heavinessMax = 6;
+
+            expect((await getFilteredSong(db, USER, filters)).map((x) => x.songId).sort()).toEqual(["c-ok", "c-ok2"]);
+            expect(await countFilteredSongs(db, USER, filters)).toBe(2);
+        });
+
+        it("goes past the 500 songs the shuffle draws from at once", async () => {
+            const insert = sqlite.prepare("INSERT INTO songs (song_id, file_extension, file_hash, name) VALUES (?, 'mp3', ?, 'Many')");
+            for (let i = 0; i < 600; i++) {
+                insert.run(`many-${i}`, `many-${i}`);
+            }
+
+            expect(await getFilteredSong(db, USER, new SongFilters())).toHaveLength(500);
+            expect(await countFilteredSongs(db, USER, new SongFilters())).toBe(603);
+        });
+
+        it("counts a song once when two accounts on this device have it", async () => {
+            sqlite.exec("INSERT INTO user_songs (user_id, song_id, last_played, version) VALUES ('u','s1',0,0), ('other','s1',0,0)");
+
+            expect(await countFilteredSongs(db, USER, new SongFilters())).toBe(3);
+        });
+
+        it("is 0 when nothing matches, and reads the web driver's positional rows", async () => {
+            const filters = new SongFilters();
+            filters.setSoleFilter(SongFilterType.Playlist, ["pl-empty"]);
+            expect(await countFilteredSongs(db, USER, filters)).toBe(0);
+
+            const webDb = { all: async () => [[42]] } as unknown as GenericDb;
+            expect(await countFilteredSongs(webDb, USER, new SongFilters())).toBe(42);
         });
     });
 });
