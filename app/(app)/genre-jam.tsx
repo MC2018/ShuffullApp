@@ -14,6 +14,7 @@ import { WhitelistSetting } from "@/app/services/db/types";
 import { launchJam } from "@/app/services/genre-jam";
 import { FilterItem, FilterOption, FilterStatus, cycleChip, filterByName, nextStatus, sectionNote, visibleChips } from "@/app/services/genre-jam/filterChips";
 import { useArtistSearch } from "@/app/services/genre-jam/useArtistSearch";
+import { useJamSongCount } from "@/app/services/genre-jam/useJamSongCount";
 import {
     EMPTY_SWITCH_MEMO,
     forgetSwitch,
@@ -25,6 +26,7 @@ import PlayerBar, { totalPlayerBarHeight } from "@/app/components/music-control/
 import { Button, Card, Chip, Divider, IconButton, Screen, SectionHeader, Text, TextField } from "@/app/components/ui";
 import { useTheme } from "@/app/theme";
 import { log } from "@/app/tools/log";
+import { plural } from "@/app/tools/recap";
 
 // Languages aren't one of these: they have their own section near the top, with an Any / Only switch.
 type Category = "genres" | "artists" | "timePeriods" | "playlists";
@@ -86,6 +88,8 @@ export default function GenreJamEditor() {
     const [heavinessStart, setHeavinessStart] = useState(4); // band start; band = [heavinessStart, heavinessStart + 2]
     const [jamName, setJamName] = useState("");
     const [saved, setSaved] = useState(false);
+    // The options, and a saved jam's picks, are on screen. Until then the filters are empty and mean nothing.
+    const [loaded, setLoaded] = useState(false);
 
     useEffect(() => {
         (async () => {
@@ -145,6 +149,7 @@ export default function GenreJamEditor() {
                     setHeavinessStart(editing.heavinessMin);
                 }
             }
+            setLoaded(true);
         })().catch((e) => log.warn("genre-jam", "Loading the jam builder's options failed.", e));
     }, [db, userId, editingId]);
 
@@ -203,6 +208,8 @@ export default function GenreJamEditor() {
             languagesOnly,
         };
     };
+
+    const songCount = useJamSongCount(db, userId, loaded ? buildJam("") : null);
 
     const handleStart = async () => {
         await launchJam(buildJam(jamName.trim() || "Quick Jam"));
@@ -300,6 +307,9 @@ export default function GenreJamEditor() {
                 </View>
                 <Text variant="screenTitle" style={{ marginTop: theme.space.sm }}>
                     {editingId ? "Edit Jam" : "New Jam"}
+                </Text>
+                <Text variant="caption" color="textFaint" style={{ marginTop: 2 }}>
+                    {songCount == null ? " " : plural(songCount, "song")}
                 </Text>
 
                 <Card tint style={{ borderColor: theme.color.accentDeep, marginTop: theme.space.md }}>

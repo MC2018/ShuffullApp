@@ -11,7 +11,7 @@ import { Downloader } from "@/app/services/downloader/Downloader";
 import { useActiveSong, useIsPlaybackActive } from "@/app/services/media-manager/mediaManager";
 import { MediaManager } from "@/app/services/media-manager";
 import { logout } from "@/app/services/auth/auth";
-import { jamSummary, launchJam } from "@/app/services/genre-jam";
+import { countJamSongs, jamSummary, launchJam } from "@/app/services/genre-jam";
 import PlayerBar, { totalPlayerBarHeight } from "@/app/components/music-control/organisms/PlayerBar";
 import { AlbumArt, Card, IconButton, Screen, SectionHeader, Text } from "@/app/components/ui";
 import AppVersion from "@/app/components/common/AppVersion";
@@ -33,6 +33,7 @@ export default function HomeScreen() {
     const [details, setDetails] = useState<SongDetails | null>(null);
     const [art, setArt] = useState<ArtSource>(defaultArt);
     const [jams, setJams] = useState<GenreJam[]>([]);
+    const [jamSongCounts, setJamSongCounts] = useState<Record<string, number>>({});
     const recapButton = useRecapButton();
     const songRequests = useSongRequestsEnabled();
 
@@ -66,8 +67,13 @@ export default function HomeScreen() {
             let cancelled = false;
             (async () => {
                 const all = await DbQueries.getGenreJams(db, userId);
+                if (cancelled) {
+                    return;
+                }
+                setJams(all);
+                const counts = await countJamSongs(db, userId, all);
                 if (!cancelled) {
-                    setJams(all);
+                    setJamSongCounts(counts);
                 }
             })().catch((e) => log.warn("home", "Loading genre jams failed.", e));
             return () => {
@@ -186,7 +192,7 @@ export default function HomeScreen() {
                                             {jam.name}
                                         </Text>
                                         <Text variant="caption" color="textFaint" numberOfLines={1}>
-                                            {jamSummary(jam)}
+                                            {jamSummary(jam, jamSongCounts[jam.genreJamId])}
                                         </Text>
                                     </Card>
                                 </Pressable>

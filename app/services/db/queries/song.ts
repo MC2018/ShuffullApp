@@ -2,7 +2,7 @@ import { SongFilters } from "@/app/types/SongFilters";
 import { GenericDb } from "../GenericDb";
 import { Song, UpdateSongMetadataPayload } from "../models";
 import { artistTable, downloadedSongTable, downloadQueueTable, listenStatTable, playlistSongTable, recentlyPlayedSongTable, songArtistTable, songTable, songTagTable, tagTable, TagType, userSongTable } from "../schema";
-import { and, eq, inArray, sql, asc, or, count } from "drizzle-orm";
+import { and, eq, inArray, sql, asc, or, count, SQL } from "drizzle-orm";
 import { SongDetails } from "../types";
 // Import the dependency-free helper directly (not via @/app/tools, which re-exports React-Native-bound utils)
 // so this query module stays importable from the Vitest (node) test harness.
@@ -20,7 +20,9 @@ type FilteredSongs = {
 };
 
 /**
- * The candidate pool the player draws the next song from.
+ * FROM and WHERE for every song these filters let the shuffle play. `s` is the song. `us` is any account's row for it,
+ * since the join is by song alone, so a song can come back once per account on this device. Shared by the pool, the
+ * unfiltered pick and the count, so the number a jam shows can't drift from what it plays.
  *
  * Note on the interpolations below: a placeholder in a drizzle `sql` template BINDS A PARAMETER — it does not
  * splice SQL text. Every condition here therefore interpolates NUMBERS and compares them (`0 = 1` / `1 = 1`),
@@ -28,7 +30,7 @@ type FilteredSongs = {
  * as a bound text value; SQLite coerces that to 0 in a boolean context, so the whole WHERE went false and the
  * filter silently matched NOTHING. Nothing errored — the pool was just empty, and playback stopped.
  */
-export async function getFilteredSong(db: GenericDb, userId: string, songFilters: SongFilters) {
+function fromFilteredSongs(userId: string, songFilters: SongFilters): SQL {
     const whitelistArtists = JSON.stringify(songFilters.whitelists.artistIds);
     const whitelistPlaylists = JSON.stringify(songFilters.whitelists.playlistIds);
     const whitelistGenres = JSON.stringify(songFilters.whitelists.genreIds);
@@ -47,117 +49,39 @@ export async function getFilteredSong(db: GenericDb, userId: string, songFilters
     const whitelistsEmpty = !songFilters.hasAnyWhitelistFilter();
     const blacklistsEmpty = !songFilters.hasAnyBlacklistFilter();
 
-    const rawFilteredSongs = await db.all<FilteredSongs>(sql`
-        WITH FilteredSongs AS (
-            SELECT s.song_id, us.last_played
-            FROM songs s
-            LEFT JOIN user_songs us ON s.song_id = us.song_id
-            WHERE
-                -- Dislike = never play again: exclude disliked songs from shuffle (explicit play still allowed).
-                (us.like_status IS NULL OR us.like_status <> 3)
-            -- A song the user hid as a duplicate or an unwanted version (ShuffullApp#219). Not a Dislike, and never one.
-            AND ${notHiddenAsDuplicate(userId, sql.raw("s.song_id"))}
-            AND (
-                -- Audition cohorts play only what has never been played. "Never" is last_played <= 0, NOT
-                -- NULL: the server seeds every UserSong with DateTime.MinValue, so a missing row is rare and
-                -- the epoch is what actually separates never-played from played (same rule as hasBeenPlayed).
-                ${songFilters.unheardOnly ? 0 : 1} = 1
-                OR us.last_played IS NULL
-                OR us.last_played <= 0
-            )
-            AND (
-                -- localOnly: see the note above this function.
-                ${songFilters.localOnly ? 0 : 1} = 1
-                OR EXISTS (SELECT 1 FROM downloaded_songs ds WHERE ds.song_id = s.song_id)
-            )
-            AND (
-                ${whitelistsEmpty ? 1 : 0} = 1 OR
+    return sql`
+        FROM songs s
+        LEFT JOIN user_songs us ON s.song_id = us.song_id
+        WHERE
+            -- Dislike = never play again: exclude disliked songs from shuffle (explicit play still allowed).
+            (us.like_status IS NULL OR us.like_status <> 3)
+        -- A song the user hid as a duplicate or an unwanted version (ShuffullApp#219). Not a Dislike, and never one.
+        AND ${notHiddenAsDuplicate(userId, sql.raw("s.song_id"))}
+        AND (
+            -- Audition cohorts play only what has never been played. "Never" is last_played <= 0, NOT
+            -- NULL: the server seeds every UserSong with DateTime.MinValue, so a missing row is rare and
+            -- the epoch is what actually separates never-played from played (same rule as hasBeenPlayed).
+            ${songFilters.unheardOnly ? 0 : 1} = 1
+            OR us.last_played IS NULL
+            OR us.last_played <= 0
+        )
+        AND (
+            -- localOnly: see the note above this function.
+            ${songFilters.localOnly ? 0 : 1} = 1
+            OR EXISTS (SELECT 1 FROM downloaded_songs ds WHERE ds.song_id = s.song_id)
+        )
+        AND (
+            ${whitelistsEmpty ? 1 : 0} = 1 OR
+            (
                 (
-                    (
-                        -- Group for artist/playlist: if both are empty, pass; otherwise require a match on at least one.
-                        (${whitelistArtists} = '[]' AND ${whitelistPlaylists} = '[]')
-                        OR EXISTS (
-                            SELECT 1
-                            FROM song_artists sa
-                            WHERE sa.song_id = s.song_id
-                            AND sa.artist_id IN (
-                                SELECT value FROM json_each(${whitelistArtists})
-                            )
-                        )
-                        OR EXISTS (
-                            SELECT 1
-                            FROM playlist_songs ps
-                            WHERE ps.song_id = s.song_id
-                            AND ps.playlist_id IN (
-                                SELECT value FROM json_each(${whitelistPlaylists})
-                            )
-                        )
-                    )
-                    AND 
-                    -- For each tag filter, if non-empty, require at least one match.
-                    (${whitelistGenres} = '[]' OR EXISTS (
-                        SELECT 1
-                        FROM song_tags st
-                        WHERE st.song_id = s.song_id
-                        AND st.tag_id IN (
-                            SELECT value FROM json_each(${whitelistGenres})
-                        )
-                    ))
-                    AND (${whitelistTimePeriods} = '[]' OR EXISTS (
-                        SELECT 1
-                        FROM song_tags st
-                        WHERE st.song_id = s.song_id
-                        AND st.tag_id IN (
-                            SELECT value FROM json_each(${whitelistTimePeriods})
-                        )
-                    ))
-                    AND (${whitelistLanguages} = '[]' OR EXISTS (
-                        SELECT 1
-                        FROM song_tags st
-                        WHERE st.song_id = s.song_id
-                        AND st.tag_id IN (
-                            SELECT value FROM json_each(${whitelistLanguages})
-                        )
-                    ))
-                    -- "Only these languages": on top of having one of them, the song carries no OTHER language tag.
-                    -- Checked against every language tag rather than a list of excluded ones, so a language that first
-                    -- appears after the jam was saved stays out too.
-                    AND (${languagesOnly ? 1 : 0} = 0 OR ${whitelistLanguages} = '[]' OR NOT EXISTS (
-                        SELECT 1
-                        FROM song_tags st
-                        JOIN tags t ON t.tag_id = st.tag_id
-                        WHERE st.song_id = s.song_id
-                        AND t.type = ${TagType.Language}
-                        AND st.tag_id NOT IN (
-                            SELECT value FROM json_each(${whitelistLanguages})
-                        )
-                    ))
-                    AND (${whitelistMoods} = '[]' OR EXISTS (
-                        SELECT 1
-                        FROM song_tags st
-                        WHERE st.song_id = s.song_id
-                        AND st.tag_id IN (
-                            SELECT value FROM json_each(${whitelistMoods})
-                        )
-                    ))
-                    AND (${whitelistThemes} = '[]' OR EXISTS (
-                        SELECT 1
-                        FROM song_tags st
-                        WHERE st.song_id = s.song_id
-                        AND st.tag_id IN (
-                            SELECT value FROM json_each(${whitelistThemes})
-                        )
-                    ))
-                )
-            )
-            AND (
-                ${blacklistsEmpty ? 1 : 0} = 1 OR NOT (
-                    EXISTS (
+                    -- Group for artist/playlist: if both are empty, pass; otherwise require a match on at least one.
+                    (${whitelistArtists} = '[]' AND ${whitelistPlaylists} = '[]')
+                    OR EXISTS (
                         SELECT 1
                         FROM song_artists sa
                         WHERE sa.song_id = s.song_id
                         AND sa.artist_id IN (
-                            SELECT value FROM json_each(${blacklistArtists})
+                            SELECT value FROM json_each(${whitelistArtists})
                         )
                     )
                     OR EXISTS (
@@ -165,72 +89,153 @@ export async function getFilteredSong(db: GenericDb, userId: string, songFilters
                         FROM playlist_songs ps
                         WHERE ps.song_id = s.song_id
                         AND ps.playlist_id IN (
-                            SELECT value FROM json_each(${blacklistPlaylists})
-                        )
-                    )
-                    OR EXISTS (
-                        SELECT 1
-                        FROM song_tags st
-                        WHERE st.song_id = s.song_id
-                        AND st.tag_id IN (
-                            SELECT value FROM json_each(${blacklistGenres})
-                        )
-                    )
-                    OR EXISTS (
-                        SELECT 1
-                        FROM song_tags st
-                        WHERE st.song_id = s.song_id
-                        AND st.tag_id IN (
-                            SELECT value FROM json_each(${blacklistLanguages})
-                        )
-                    )
-                    OR EXISTS (
-                        SELECT 1
-                        FROM song_tags st
-                        WHERE st.song_id = s.song_id
-                        AND st.tag_id IN (
-                            SELECT value FROM json_each(${blacklistTimePeriods})
-                        )
-                    )
-                    OR EXISTS (
-                        SELECT 1
-                        FROM song_tags st
-                        WHERE st.song_id = s.song_id
-                        AND st.tag_id IN (
-                            SELECT value FROM json_each(${blacklistMoods})
-                        )
-                    )
-                    OR EXISTS (
-                        SELECT 1
-                        FROM song_tags st
-                        WHERE st.song_id = s.song_id
-                        AND st.tag_id IN (
-                            SELECT value FROM json_each(${blacklistThemes})
+                            SELECT value FROM json_each(${whitelistPlaylists})
                         )
                     )
                 )
+                AND 
+                -- For each tag filter, if non-empty, require at least one match.
+                (${whitelistGenres} = '[]' OR EXISTS (
+                    SELECT 1
+                    FROM song_tags st
+                    WHERE st.song_id = s.song_id
+                    AND st.tag_id IN (
+                        SELECT value FROM json_each(${whitelistGenres})
+                    )
+                ))
+                AND (${whitelistTimePeriods} = '[]' OR EXISTS (
+                    SELECT 1
+                    FROM song_tags st
+                    WHERE st.song_id = s.song_id
+                    AND st.tag_id IN (
+                        SELECT value FROM json_each(${whitelistTimePeriods})
+                    )
+                ))
+                AND (${whitelistLanguages} = '[]' OR EXISTS (
+                    SELECT 1
+                    FROM song_tags st
+                    WHERE st.song_id = s.song_id
+                    AND st.tag_id IN (
+                        SELECT value FROM json_each(${whitelistLanguages})
+                    )
+                ))
+                -- "Only these languages": on top of having one of them, the song carries no OTHER language tag.
+                -- Checked against every language tag rather than a list of excluded ones, so a language that first
+                -- appears after the jam was saved stays out too.
+                AND (${languagesOnly ? 1 : 0} = 0 OR ${whitelistLanguages} = '[]' OR NOT EXISTS (
+                    SELECT 1
+                    FROM song_tags st
+                    JOIN tags t ON t.tag_id = st.tag_id
+                    WHERE st.song_id = s.song_id
+                    AND t.type = ${TagType.Language}
+                    AND st.tag_id NOT IN (
+                        SELECT value FROM json_each(${whitelistLanguages})
+                    )
+                ))
+                AND (${whitelistMoods} = '[]' OR EXISTS (
+                    SELECT 1
+                    FROM song_tags st
+                    WHERE st.song_id = s.song_id
+                    AND st.tag_id IN (
+                        SELECT value FROM json_each(${whitelistMoods})
+                    )
+                ))
+                AND (${whitelistThemes} = '[]' OR EXISTS (
+                    SELECT 1
+                    FROM song_tags st
+                    WHERE st.song_id = s.song_id
+                    AND st.tag_id IN (
+                        SELECT value FROM json_each(${whitelistThemes})
+                    )
+                ))
             )
-            AND (
-                -- With no band set, heaviness is not a filter and unknown-heaviness songs stay eligible. Once a bound
-                -- IS set, unknown heaviness is a NON-match rather than a free pass. The old form led with
-                -- a bare "s.heaviness IS NULL OR ...", which short-circuited the whole condition, so a heaviness jam matched
-                -- every untagged song in the library; combined with ORDER BY last_played ASC + LIMIT 500 the
-                -- pool then contained NOTHING BUT unknown-heaviness songs -- the exact opposite of the filter.
-                (${songFilters.heavinessMin == null ? 1 : 0} = 1 OR (s.heaviness IS NOT NULL AND s.heaviness >= ${songFilters.heavinessMin ?? 0}))
-                AND (${songFilters.heavinessMax == null ? 1 : 0} = 1 OR (s.heaviness IS NOT NULL AND s.heaviness <= ${songFilters.heavinessMax ?? 10}))
-            )
-            AND (
-                -- Audition songs are unvetted imports that belong to their own cohort playlist, and carry no
-                -- tags at all -- so in general shuffle they match every tag-less filter and crowd out the real
-                -- library. Every audition play path scopes by playlist (setSoleFilter(Playlist, ...)), so a
-                -- playlist whitelist is precisely where they must stay eligible, and nowhere else.
-                s.exploratory = 0
-                OR ${(songFilters.whitelists.playlistIds?.length ?? 0) > 0 ? 1 : 0} = 1
-            )
-            ORDER BY us.last_played ASC
         )
-        SELECT song_id as songId, last_played AS lastPlayed
-        FROM FilteredSongs
+        AND (
+            ${blacklistsEmpty ? 1 : 0} = 1 OR NOT (
+                EXISTS (
+                    SELECT 1
+                    FROM song_artists sa
+                    WHERE sa.song_id = s.song_id
+                    AND sa.artist_id IN (
+                        SELECT value FROM json_each(${blacklistArtists})
+                    )
+                )
+                OR EXISTS (
+                    SELECT 1
+                    FROM playlist_songs ps
+                    WHERE ps.song_id = s.song_id
+                    AND ps.playlist_id IN (
+                        SELECT value FROM json_each(${blacklistPlaylists})
+                    )
+                )
+                OR EXISTS (
+                    SELECT 1
+                    FROM song_tags st
+                    WHERE st.song_id = s.song_id
+                    AND st.tag_id IN (
+                        SELECT value FROM json_each(${blacklistGenres})
+                    )
+                )
+                OR EXISTS (
+                    SELECT 1
+                    FROM song_tags st
+                    WHERE st.song_id = s.song_id
+                    AND st.tag_id IN (
+                        SELECT value FROM json_each(${blacklistLanguages})
+                    )
+                )
+                OR EXISTS (
+                    SELECT 1
+                    FROM song_tags st
+                    WHERE st.song_id = s.song_id
+                    AND st.tag_id IN (
+                        SELECT value FROM json_each(${blacklistTimePeriods})
+                    )
+                )
+                OR EXISTS (
+                    SELECT 1
+                    FROM song_tags st
+                    WHERE st.song_id = s.song_id
+                    AND st.tag_id IN (
+                        SELECT value FROM json_each(${blacklistMoods})
+                    )
+                )
+                OR EXISTS (
+                    SELECT 1
+                    FROM song_tags st
+                    WHERE st.song_id = s.song_id
+                    AND st.tag_id IN (
+                        SELECT value FROM json_each(${blacklistThemes})
+                    )
+                )
+            )
+        )
+        AND (
+            -- With no band set, heaviness is not a filter and unknown-heaviness songs stay eligible. Once a bound
+            -- IS set, unknown heaviness is a NON-match rather than a free pass. The old form led with
+            -- a bare "s.heaviness IS NULL OR ...", which short-circuited the whole condition, so a heaviness jam matched
+            -- every untagged song in the library; combined with ORDER BY last_played ASC + LIMIT 500 the
+            -- pool then contained NOTHING BUT unknown-heaviness songs -- the exact opposite of the filter.
+            (${songFilters.heavinessMin == null ? 1 : 0} = 1 OR (s.heaviness IS NOT NULL AND s.heaviness >= ${songFilters.heavinessMin ?? 0}))
+            AND (${songFilters.heavinessMax == null ? 1 : 0} = 1 OR (s.heaviness IS NOT NULL AND s.heaviness <= ${songFilters.heavinessMax ?? 10}))
+        )
+        AND (
+            -- Audition songs are unvetted imports that belong to their own cohort playlist, and carry no
+            -- tags at all -- so in general shuffle they match every tag-less filter and crowd out the real
+            -- library. Every audition play path scopes by playlist (setSoleFilter(Playlist, ...)), so a
+            -- playlist whitelist is precisely where they must stay eligible, and nowhere else.
+            s.exploratory = 0
+            OR ${(songFilters.whitelists.playlistIds?.length ?? 0) > 0 ? 1 : 0} = 1
+        )
+    `;
+}
+
+/** The candidate pool the player draws the next song from: the 500 matching songs played longest ago. */
+export async function getFilteredSong(db: GenericDb, userId: string, songFilters: SongFilters) {
+    const rawFilteredSongs = await db.all<FilteredSongs>(sql`
+        SELECT s.song_id AS songId, us.last_played AS lastPlayed
+        ${fromFilteredSongs(userId, songFilters)}
+        ORDER BY us.last_played ASC
         LIMIT 500
     `);
 
@@ -245,6 +250,16 @@ export async function getFilteredSong(db: GenericDb, userId: string, songFilters
     }
 
     return filteredSongs;
+}
+
+/** How many songs these filters let the shuffle play, past the pool's 500-song cap. */
+export async function countFilteredSongs(db: GenericDb, userId: string, songFilters: SongFilters): Promise<number> {
+    // DISTINCT: one song can come back once per account (see fromFilteredSongs).
+    const rows = await db.all<{ songCount: number }>(sql`
+        SELECT COUNT(DISTINCT s.song_id) AS songCount
+        ${fromFilteredSongs(userId, songFilters)}
+    `);
+    return namedRows<{ songCount: number }>(rows, ["songCount"])[0]?.songCount ?? 0;
 }
 
 export async function getAllSongDetails(db: GenericDb, userId: string): Promise<SongDetails[]> {
@@ -493,28 +508,18 @@ export async function backfillSongFields(db: GenericDb, songs: { songId: string;
     }
 }
 
-// A random song of the whole library, for the shuffle with no scope set. Never one the user hid as a duplicate.
+/**
+ * A random song of the whole library, for the shuffle with no filter set (an unfiltered jam included). Under the same
+ * rules as the filtered pool: never one the user disliked or hid as a duplicate, nor an audition song.
+ */
 export async function getRandomSongId(db: GenericDb, userId: string): Promise<string | undefined> {
-    const visible = notHiddenAsDuplicate(userId, songTable.songId);
-    const songCount = (await db.select({
-        count: sql<number>`COUNT(*)`.as("count"),
-    }).from(songTable).where(visible))[0].count;
-    const randomSongIndex = Math.floor(songCount * Math.random());
-    
-    const song = await db
-        .select({
-            songId: songTable.songId
-        })
-        .from(songTable)
-        .where(visible)
-        .offset(randomSongIndex)
-        .limit(1);
-
-    if (!song.length) {
-        return undefined;
-    }
-
-    return song[0].songId;
+    const rows = await db.all<{ songId: string }>(sql`
+        SELECT s.song_id AS songId
+        ${fromFilteredSongs(userId, new SongFilters())}
+        ORDER BY RANDOM()
+        LIMIT 1
+    `);
+    return namedRows<{ songId: string }>(rows, ["songId"])[0]?.songId;
 }
 
 export async function getRandomSongIdByPlaylist(db: GenericDb, playlistId: string): Promise<string | undefined> {
